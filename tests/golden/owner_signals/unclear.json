@@ -1,0 +1,12 @@
+{
+  "source_text": "UPDATE GBPUSD move SL",
+  "reading": {
+    "kind": "update",
+    "symbol": "GBPUSD",
+    "stop_loss": "1.2222",
+    "uncertain_fields": [
+      "stop_loss"
+    ],
+    "analysis": "Example explanation that must never appear in the delivery."
+  }
+}

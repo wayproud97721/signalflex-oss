@@ -1,0 +1,17 @@
+{
+  "source_text": "GBPUSD BUY STOP 1.2510 SL 1.2500 TP1 1.2515 TP2 1.2520 TP3 1.2535",
+  "reading": {
+    "kind": "signal",
+    "symbol": "GBPUSD",
+    "direction": "BUY",
+    "order_type": "stop",
+    "entry_price": "1.2510",
+    "stop_loss": "1.2500",
+    "take_profits": [
+      "1.2515",
+      "1.2520",
+      "1.2535"
+    ],
+    "analysis": "Example explanation that must never appear in the delivery."
+  }
+}

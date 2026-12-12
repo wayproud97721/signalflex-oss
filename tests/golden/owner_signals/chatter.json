@@ -1,0 +1,10 @@
+{
+  "source_text": "Good morning everyone!",
+  "reading": {
+    "kind": "other",
+    "headline": "Greeting",
+    "symbol": "BTCUSD",
+    "direction": "BUY",
+    "analysis": "Example explanation that must never appear in the delivery."
+  }
+}

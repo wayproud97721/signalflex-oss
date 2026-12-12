@@ -1,0 +1,12 @@
+BEGIN;
+CREATE TABLE IF NOT EXISTS accounts (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,label text UNIQUE NOT NULL,enabled boolean NOT NULL DEFAULT true,session_secret_ref text NOT NULL);
+CREATE TABLE IF NOT EXISTS sources (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,telegram_peer_id bigint UNIQUE NOT NULL,title text NOT NULL,enabled boolean NOT NULL DEFAULT true);
+CREATE TABLE IF NOT EXISTS account_sources (account_id bigint REFERENCES accounts(id),source_id bigint REFERENCES sources(id),PRIMARY KEY(account_id,source_id));
+CREATE TABLE IF NOT EXISTS checkpoints (account_id bigint REFERENCES accounts(id),source_id bigint REFERENCES sources(id),last_message_id bigint NOT NULL CHECK(last_message_id>=0),updated_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(account_id,source_id));
+CREATE TABLE IF NOT EXISTS messages (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,source_id bigint NOT NULL REFERENCES sources(id),telegram_message_id bigint NOT NULL,posted_at timestamptz NOT NULL,captured_at timestamptz NOT NULL DEFAULT now(),text text NOT NULL DEFAULT '',entities_json jsonb NOT NULL DEFAULT '[]',media_reference text,UNIQUE(source_id,telegram_message_id));
+CREATE TABLE IF NOT EXISTS deliveries (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,message_id bigint NOT NULL REFERENCES messages(id),destination_peer_id bigint NOT NULL,status text NOT NULL DEFAULT 'pending',attempt_count integer NOT NULL DEFAULT 0 CHECK(attempt_count>=0),next_attempt_at timestamptz NOT NULL DEFAULT now(),delivered_at timestamptz,destination_message_id bigint,last_error text,UNIQUE(message_id,destination_peer_id));
+CREATE INDEX IF NOT EXISTS deliveries_due_idx ON deliveries(status,next_attempt_at);
+CREATE INDEX IF NOT EXISTS messages_history_idx ON messages(source_id,posted_at DESC);
+CREATE TABLE IF NOT EXISTS alerts (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,kind text NOT NULL,created_at timestamptz NOT NULL DEFAULT now(),resolved_at timestamptz,details jsonb NOT NULL DEFAULT '{}');
+CREATE TABLE IF NOT EXISTS audit_events (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,actor text NOT NULL,action text NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
+COMMIT;

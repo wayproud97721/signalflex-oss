@@ -1,0 +1,17 @@
+{
+  "source_text": "XAUUSD SELL LIMIT 2400-2402 SL 2405 TP 2394 H1",
+  "reading": {
+    "kind": "signal",
+    "symbol": "XAUUSD",
+    "direction": "SELL",
+    "order_type": "limit",
+    "timeframe": "H1",
+    "entry_zone_low": "2400",
+    "entry_zone_high": "2402",
+    "stop_loss": "2405",
+    "take_profits": [
+      "2394"
+    ],
+    "analysis": "Example explanation that must never appear in the delivery."
+  }
+}

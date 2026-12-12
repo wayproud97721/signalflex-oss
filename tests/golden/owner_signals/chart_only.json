@@ -1,0 +1,33 @@
+{
+  "source_text": null,
+  "reading": {
+    "kind": "signal",
+    "symbol": "XAUUSD",
+    "direction": "SELL",
+    "timeframe": "M5",
+    "entry_price": "2400.50",
+    "stop_loss": "2402.00",
+    "take_profits": [
+      "2399.00"
+    ],
+    "visible_text": "XAUUSD M5 SELL Entry 2400.50 SL 2402.00 TP 2399.00",
+    "chart_labels": [
+      {
+        "role": "entry",
+        "price": "2400.50",
+        "evidence": "Labeled chart line"
+      },
+      {
+        "role": "stop",
+        "price": "2402.00",
+        "evidence": "Labeled chart line"
+      },
+      {
+        "role": "target",
+        "price": "2399.00",
+        "evidence": "Labeled chart line"
+      }
+    ],
+    "analysis": "Example explanation that must never appear in the delivery."
+  }
+}

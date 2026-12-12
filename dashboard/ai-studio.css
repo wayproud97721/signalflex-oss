@@ -1,0 +1,51 @@
+.ai-studio,.ai-studio .aic {display:grid;gap:16px;grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
+.ai-studio .ai-status-row,.ai-studio .ai-view-tabs,.ai-studio .ai-fallback,.ai-studio .ai-job-actions,.ai-identity {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0}
+.ai-studio .ai-view-tabs {gap:4px;border-bottom:1px solid var(--border)}
+.v2-shell .workspace main .ai-studio .ai-view-tabs button{color:var(--muted);box-shadow:none;background:none;border:none;border-radius:0;font:500 var(--text-body)/20px var(--font-body);padding:6px 10px}
+.v2-shell .workspace main .ai-studio .ai-view-tabs button:is(:hover,[aria-selected=true]){color:var(--accent-strong);box-shadow:inset 0 -2px var(--accent)}
+.v2-shell .workspace main .ai-studio :is(form,fieldset,.aic-kpis>div,.detail-grid>div,.table-wrap,.settings-save,.settings-switch,.ai-fold,.ai-entry,.ai-events li){background:transparent;border:0;box-shadow:none;border-radius:0;padding:0;margin:0;min-width:0}
+.v2-shell .workspace main .ai-studio :is(.ai-entry,.ai-fallback,.ai-provider-line){display:grid;gap:12px;align-items:center;padding:4px 0;min-height:40px;border-top:1px solid var(--border);grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) 150px 112px 40px}
+.v2-shell .workspace main .ai-studio .ai-provider-line.ai-labels{border:0;font-size:var(--text-caption);line-height:16px;font-weight:500;color:var(--muted);min-height:36px}
+.ai-provider-line small,.ai-studio small{display:block;color:var(--muted)}
+.ai-provider-line .pill{justify-self:start}
+.ai-identity{flex-wrap:nowrap}
+.ai-identity .aic-mark{width:28px;height:28px;font-size:var(--text-caption);border-radius:8px}
+.v2-shell .workspace main .ai-studio .ai-entry{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) auto}
+.ai-entry>.record-head{margin:0;align-items:center}
+.ai-entry>.ai-job-actions,.ai-entry>.more-actions{grid-row:1;grid-column:3;justify-self:end}
+.ai-entry>:is(.danger-note,.error,small){grid-column:1/-1;margin:0}
+.ai-studio .ai-meta summary,.ai-studio .ai-fold summary{color:var(--accent-strong);cursor:pointer;padding-block:8px}
+.v2-shell .workspace main .ai-studio .ai-fold{border-top:1px solid var(--border);margin-top:12px;padding-top:4px}
+.v2-shell .workspace main .ai-studio .ai-fallback{grid-template-columns:1fr auto auto}
+.v2-shell .workspace main .ai-studio :is(.ai-provider-line:not(.ai-labels),.ai-entry):hover{background:var(--surface-soft)}
+.workspace main .ai-studio .more-actions{position:relative}
+.workspace main .ai-studio .more-actions>div{position:absolute;z-index:10;right:0;top:100%;padding:6px;background:var(--surface);border:1px solid var(--border);border-radius:8px;box-shadow:var(--shadow-md);width:180px;max-width:none;gap:2px}
+.v2-shell .workspace main .ai-studio :is(h3,.detail-grid dd,.aic-kpis b){font:600 var(--text-body)/20px var(--font-body);margin:0}
+.v2-shell .workspace main .ai-studio :is(.ai-form fieldset,.ai-fold fieldset,.settings-fields){display:grid;gap:12px;min-width:0}
+.v2-shell .workspace main .ai-studio :is(label,.section-heading,.settings-fields,.ai-status-row,.settings-switch span){margin:0;min-width:0}
+.v2-shell .workspace main .ai-studio .section-heading{margin-bottom:12px}
+.ai-studio :is(.ai-form input,select,textarea){min-width:0;max-width:100%}
+.ai-studio .settings-switch{display:flex;gap:8px;align-items:center}
+.ai-studio .settings-switch input{flex:none}
+.ai-studio .ai-form .settings-fields{grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr))}
+.ai-studio .ai-form .settings-fields label{display:grid;gap:4px}
+.ai-studio :is(.aic-kpis,.detail-grid){gap:12px}
+.ai-studio .ai-fold h2,.ai-studio .ai-fold h3{margin:12px 0 8px}
+.ai-studio .aic .aic-panel,.workspace main .ai-studio section{margin:0;overflow:visible}
+@media(max-width:920px){
+ .ai-studio .ai-view-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+ .v2-shell .workspace main .ai-studio .ai-view-tabs button{font-size:var(--text-caption);padding-inline:4px}
+ .v2-shell .workspace main .ai-studio .ai-provider-line{grid-template-columns:1fr 1fr 40px;gap:8px;padding:8px 0}
+ .ai-provider-line .more-actions{grid-column:3;grid-row:1}
+ .v2-shell .workspace main .ai-studio .ai-provider-line.ai-labels{display:none}
+ .ai-today:before{content:"Today · "}
+ .v2-shell .workspace main .ai-studio .ai-entry{grid-template-columns:1fr auto}
+ .ai-entry>.ai-job-actions,.ai-entry>.more-actions{grid-column:2}
+ .ai-entry>details:not(.more-actions){grid-column:1/-1}
+}
+@media(max-width:580px){
+ .ai-studio .ai-view-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .ai-entry>.record-head{display:grid;gap:4px;justify-items:start}
+ .ai-studio .ai-view-tabs button{min-width:0}
+ .ai-studio .ai-job-actions{justify-content:flex-end}
+}

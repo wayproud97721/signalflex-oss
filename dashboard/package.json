@@ -1,0 +1,21 @@
+{
+  "name": "signalflex-dashboard",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "test": "node --test ui-model.test.mjs overview.test.mjs topic-setup.test.mjs route-status.test.mjs admin-list.test.mjs infrastructure-format.test.mjs"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.3.0",
+    "@fontsource/manrope": "5.3.2",
+    "@fontsource/noto-sans-bengali": "5.3.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}

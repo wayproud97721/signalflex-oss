@@ -1,0 +1,266 @@
+.workspace main .setup-flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  & .setup-feedback:empty {
+    display: none;
+  }
+  & :is(.setup-steps, .forward-switch) {
+    margin: 0;
+    padding: 16px;
+    overflow: visible;
+  }
+  & .setup-step + .setup-step {
+    border-top: 1px solid var(--border);
+  }
+  & .setup-step {
+    scroll-margin-top: 96px;
+  }
+  & .setup-step h2 {
+    margin: 0;
+  }
+  & button.step-toggle {
+    display: grid;
+    grid-template-columns: 20px auto 1fr auto;
+    text-align: left;
+    gap: 12px;
+    align-items: center;
+    color: var(--ink);
+    font-size: var(--text-section);
+    line-height: 20px;
+    font-weight: 600;
+    width: 100%;
+    background: none;
+    border: 0;
+    box-shadow: none;
+    padding: 12px 0;
+    height: auto;
+    white-space: normal;
+  }
+  & button.step-toggle:hover .step-edit {
+    text-decoration: underline;
+  }
+  & .step-marker {
+    color: var(--muted);
+    text-align: center;
+  }
+  & .complete {
+    color: var(--accent);
+  }
+  & .step-note {
+    color: var(--muted);
+    font-size: var(--text-caption);
+    line-height: 16px;
+    font-weight: 400;
+    overflow-wrap: anywhere;
+  }
+  & .step-edit {
+    color: var(--accent);
+    font-size: var(--text-body);
+  }
+  & .step-body:not([hidden]) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    padding: 8px 0 16px 32px;
+    justify-items: start;
+  }
+  & .step-body[hidden] {
+    display: none;
+  }
+  & .step-body > :is(div, fieldset, details, form, label) {
+    width: 100%;
+    margin: 0;
+    min-width: 0;
+  }
+  &
+    :is(
+      fieldset,
+      form,
+      .add-config,
+      .selected-channel,
+      .channel-actions > div,
+      .login-progress span,
+      .notice,
+      .setup-working,
+      .login-step-note,
+      .setup-card-footer
+    ) {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: none;
+  }
+  & .step-body :is(fieldset, form) {
+    display: grid;
+    gap: 12px;
+    justify-items: start;
+    min-width: 0;
+    width: 100%;
+    margin: 0;
+  }
+  &
+    :is(
+      .form-grid,
+      fieldset label,
+      form label,
+      .channel-actions,
+      label,
+      .channel-search
+    ) {
+    min-width: 0;
+    width: 100%;
+    max-width: 100%;
+    margin: 0;
+  }
+  & :is(fieldset, form) :is(input:not([type="checkbox"]), select) {
+    height: 36px;
+    width: 100%;
+    min-width: 0;
+  }
+  & :is(.button-row, .setup-card-footer, .setup-bot-line, .forward-switch) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin: 0;
+  }
+  & .forward-switch {
+    justify-content: space-between;
+    gap: 12px;
+  }
+  & .forward-switch h2 {
+    margin: 0;
+  }
+  & .setup-bot-line {
+    margin-bottom: 12px;
+  }
+  & .setup-bot-line strong {
+    overflow-wrap: anywhere;
+  }
+  & .setup-bot-line .more-actions {
+    margin-left: auto;
+  }
+  & .setup-bot small {
+    font-size: var(--text-caption);
+    color: var(--muted);
+  }
+  & .step-body summary {
+    cursor: pointer;
+    font-weight: 500;
+    color: var(--accent);
+  }
+  & .step-body .more-actions summary {
+    color: var(--ink);
+  }
+  & .step-body .add-config summary {
+    padding: 0 0 8px;
+  }
+  & .switch-track {
+    width: 26px;
+    height: 16px;
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border: 1px solid currentColor;
+    border-radius: 10px;
+  }
+  & .switch-track::before {
+    content: "";
+    display: block;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  & [aria-checked="true"] .switch-track {
+    justify-content: flex-end;
+    color: var(--accent);
+  }
+  & .setup-tip {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    border: 1px solid currentColor;
+    border-radius: 50%;
+    width: 16px;
+    height: 16px;
+    cursor: help;
+    font-size: var(--text-caption);
+    color: var(--muted);
+  }
+  & .setup-tip span {
+    position: absolute;
+    z-index: 5;
+    bottom: calc(100% + 6px);
+    left: -100px;
+    display: none;
+    width: min(224px, 65vw);
+    padding: 8px 12px;
+    background: var(--ink);
+    color: var(--surface);
+    border-radius: 8px;
+    font-size: var(--text-caption);
+    line-height: 16px;
+    font-weight: 400;
+  }
+  & .setup-tip:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 3px;
+  }
+  & .setup-tip:is(:hover, :focus) span {
+    display: block;
+  }
+  @media (max-width: 640px) {
+    & .setup-tip span {
+      left: -72px;
+      width: min(210px, 60vw);
+    }
+    & .step-body .add-config:not([open]) {
+      min-height: 0;
+      height: auto;
+    }
+    & button.step-toggle {
+      grid-template-columns: 16px 1fr auto;
+      gap: 4px 8px;
+    }
+    & .step-edit {
+      grid-row: 1;
+      grid-column: 3;
+    }
+    & .step-note {
+      grid-row: 2;
+      grid-column: 2/4;
+    }
+    & .step-body:not([hidden]) {
+      padding-left: 0;
+    }
+    & .step-body :is(.form-grid, .channel-actions, .channel-search) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}
+.workspace
+  main
+  :is(.alert-bot-settings, .setup-operations)
+  :is(fieldset, form, .settings-save, details) {
+  border: 0;
+  background: none;
+  padding: 0;
+  box-shadow: none;
+  margin: 0;
+  min-width: 0;
+}
+.workspace main .setup-operations .policy-row + .policy-row {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+.workspace main .setup-operations .settings-fields {
+  gap: 12px;
+}
+.workspace main .setup-operations .settings-save {
+  margin-top: 12px;
+}

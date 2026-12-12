@@ -1,0 +1,8 @@
+{
+  "source_text": "EURUSD close position now",
+  "reading": {
+    "kind": "update",
+    "symbol": "EURUSD",
+    "analysis": "Example explanation that must never appear in the delivery."
+  }
+}

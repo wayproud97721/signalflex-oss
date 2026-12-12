@@ -1,0 +1,133 @@
+/* AI engine -> Connections page only. Every rule is scoped under .aic so other pages are untouched. */
+.aic {
+  display: grid;
+  gap: 18px;
+}
+.aic-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius, 14px);
+  padding: 22px;
+  box-shadow: var(--shadow-xs, 0 1px 2px #0f172a0d);
+}
+.aic-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.aic-head h2 {
+  margin: 0 0 4px;
+  font-size: 1.15rem;
+  color: var(--ink);
+}
+.aic-head p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--text-body);
+  max-width: 62ch;
+}
+.aic-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.aic-kpis > div {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  background: var(--surface-soft);
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.aic-kpis span {
+  color: var(--muted);
+  font-size: var(--text-caption);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.aic-kpis b {
+  font-size: 1.5rem;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+.aic-kpis b.aic-kpi-text {
+  font-size: var(--text-reading);
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, "Noto Sans Bengali", monospace;
+}
+.aic-kpis small {
+  color: var(--muted);
+  font-size: var(--text-table);
+}
+.aic-details {
+  margin-top: 14px;
+}
+.aic-details summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
+  font-size: var(--text-body);
+}
+.aic-mark {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-weight: 700;
+  font-size: var(--text-table);
+  letter-spacing: 0.02em;
+}
+.aic-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin: 0;
+}
+.aic-stats div {
+  min-width: 0;
+}
+.aic-stats dt {
+  font-size: var(--text-caption);
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.aic-stats dd {
+  margin: 2px 0 0;
+  color: var(--ink);
+  font-size: var(--text-body);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.aic-url {
+  margin: 0;
+  font-size: var(--text-table);
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, "Noto Sans Bengali", monospace;
+  overflow-wrap: anywhere;
+}
+.aic .ai-events {
+  display: grid;
+  gap: 8px;
+}
+@media (max-width: 900px) {
+  .aic-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 560px) {
+  .aic-panel {
+    padding: 16px;
+  }
+  .aic-kpis b {
+    font-size: 1.25rem;
+  }
+}

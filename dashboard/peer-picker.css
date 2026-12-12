@@ -1,0 +1,117 @@
+.workspace main .sf-drawer fieldset.peer-picker {
+  border: none;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+}
+.peer-picker legend {
+  font-size: var(--text-body);
+  font-weight: 600;
+  margin-bottom: 8px;
+  padding: 0;
+}
+.peer-filter,
+.peer-settings,
+.peer-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.peer-filter input {
+  flex: 1 1 170px;
+  min-width: 0;
+}
+.peer-filter select {
+  flex: 1 1 108px;
+  min-width: 0;
+}
+.workspace
+  main
+  .sf-drawer
+  .peer-picker
+  :is(input:not([type="checkbox"]), select) {
+  height: 36px;
+  min-height: 36px;
+  margin: 0;
+}
+.workspace main .sf-drawer .peer-tools button {
+  padding: 0 10px;
+  min-height: 32px;
+  height: 32px;
+  font-size: var(--text-caption);
+  white-space: normal;
+}
+.workspace main .sf-drawer .peer-tools button[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.workspace main .sf-drawer .peer-tools button:last-child:not([aria-pressed]) {
+  margin-left: auto;
+  background: none;
+  border: none;
+  box-shadow: none;
+  color: var(--accent);
+}
+.peer-rows {
+  max-height: min(32vh, 280px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding: 8px;
+}
+.workspace main .sf-drawer .peer-picker label.peer-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 4px;
+  margin: 0;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border);
+}
+.peer-option small,
+.peer-option strong {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.peer-option strong {
+  font-size: var(--text-body);
+  font-weight: 500;
+  color: var(--ink);
+}
+.peer-option small {
+  font-size: var(--text-caption);
+  color: var(--muted);
+}
+.peer-option:has(:disabled) {
+  cursor: default;
+}
+.peer-option:hover {
+  background: var(--surface-soft);
+}
+.workspace main .sf-drawer .peer-option input[type="checkbox"] {
+  margin: 0;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  accent-color: var(--action);
+}
+.peer-settings {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.peer-settings label {
+  margin: 0;
+  min-width: 0;
+}
+.peer-settings input,
+.peer-settings select {
+  width: 100%;
+  min-width: 0;
+}

@@ -1,0 +1,38 @@
+name: signalflex
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: signalflex
+      POSTGRES_USER: signalflex
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set database password}
+    volumes:
+      - signalflex_db:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U signalflex -d signalflex"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [internal]
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql://signalflex:${POSTGRES_PASSWORD}@db:5432/signalflex
+    depends_on:
+      db:
+        condition: service_healthy
+    expose: ["8000"]
+    networks: [internal]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=5)"]
+      interval: 15s
+      timeout: 6s
+      retries: 3
+    security_opt: [no-new-privileges:true]
+networks:
+  internal:
+volumes:
+  signalflex_db:

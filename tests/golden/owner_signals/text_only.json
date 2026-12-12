@@ -1,0 +1,15 @@
+{
+  "source_text": "EURUSD BUY 1.1000 SL 1.0980 TP 1.1040 M15",
+  "reading": {
+    "kind": "signal",
+    "symbol": "EURUSD",
+    "direction": "BUY",
+    "timeframe": "M15",
+    "entry_price": "1.1000",
+    "stop_loss": "1.0980",
+    "take_profits": [
+      "1.1040"
+    ],
+    "analysis": "Example explanation that must never appear in the delivery."
+  }
+}
