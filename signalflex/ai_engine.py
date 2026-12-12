@@ -181,14 +181,19 @@ async def extract(pool, job, config, provider):
     return method, first, issues
 
 
-def plan_output(job, signal):
+def plan_output(job, signal, issues=()):
     """Prefer the original authorized material. Returns (kind, text)."""
     text = (job['input_text'] or '').strip()
     if job['image'] is not None:
         return 'original_image', text if text and len(text) <= CAPTION_LIMIT else ai_extract.summary(signal)
+    if issues and (not signal.get('is_trading_signal') or not job['reconstruct_chart']):
+        return 'text', text
+    layout = signal_format.render(dict(signal, kind='signal'), [], job.get('source_label'),
+        job.get('posted_at'), delivery=True, source_text=text)
+    draft = layout + '\n\nOriginal text\n' + text
     if job['reconstruct_chart']:
         return 'reconstructed_chart', ai_extract.summary(signal) + '\n\n' + RECONSTRUCTED_NOTE
-    return 'text', text
+    return 'text', draft
 
 
 def analysis_output_kind(job, item, config):
@@ -275,7 +280,7 @@ async def process(pool, job, config, provider):
     if job['origin'] == 'restricted_source':
         return await process_analysis(pool, job, config, provider)
     method, signal, issues = await extract(pool, job, config, provider)
-    kind, output = plan_output(job, signal)
+    kind, output = plan_output(job, signal, issues)
     if kind == 'reconstructed_chart':
         try:
             render_levels_chart(signal)
@@ -285,7 +290,7 @@ async def process(pool, job, config, provider):
     await pool.execute("""UPDATE ai_jobs SET status=$2,method=$3,model=$4,extraction=$5::jsonb,issues=$6::jsonb,
         output_text=$7,output_kind=$8,last_error=NULL,processing_completed_at=now(),updated_at=now() WHERE id=$1 AND status='processing'""",
         job['id'], status, method, None if method == 'rule_parser' else config['model'], json.dumps(signal),
-        json.dumps(issues), output[:4096], kind)
+        json.dumps(issues), output, kind)
     if issues:
         await raise_alert(pool, 'ai_review_needed', job_id=job['id'])
     return status

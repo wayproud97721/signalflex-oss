@@ -1,7 +1,7 @@
 FROM node:22-alpine AS frontend
 WORKDIR /ui
 COPY dashboard/ ./
-ARG VITE_SHOW_GITHUB=false
+ARG VITE_SHOW_GITHUB=true
 RUN npm ci --no-audit --no-fund && npm run build
 FROM python:3.12-slim
 WORKDIR /app

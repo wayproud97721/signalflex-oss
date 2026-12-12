@@ -133,7 +133,7 @@ Rules:
 - Never claim a zone was touched, rejected or broken unless the visible candles clearly demonstrate it.
 - key_levels: other single price levels the post names, as plain price strings only (e.g. "3577.00"), never objects.
 - timeframe: the chart timeframe as shown (e.g. M1, M5, M15, H1, H4, D1), read from the chart header or the post.
-  Return a unit-bearing timeframe (e.g. M1 for the chart's one-minute interval), never a bare number.
+  A 15 in the chart header interval slot means M15. Never use an axis price. Return a unit-bearing timeframe (e.g. M1 for the chart's one-minute interval), never a bare number.
 - market: forex, gold, crypto, indices, stocks, commodities or other, from the symbol.
 - analysis: one or two clear sentences (at most 25 words) in your OWN words: why this trade or view, what the setup is
   (trend, zone, breakout, rejection...). State the concrete setup or result directly. Omit filler such as "this chart shows" or "this post tracks price action". Do not repeat the symbol, timeframe or prices already in structured fields. Do not invent a reason or hide uncertainty.
@@ -216,7 +216,7 @@ def clean(raw, *, source_text=None):
     result = {
         'classification': raw.get('classification') if raw.get('classification') in signal_format.CLASSIFICATIONS else None,
         'kind': raw.get('kind') if raw.get('kind') in ('signal', 'update', 'analysis', 'other') else 'other',
-        'symbol': (value(raw.get('symbol')) or '').upper().replace('/', '').replace(' ', '') or None,
+        'symbol': ai_extract.canonical_symbol(value(raw.get('symbol'))),
         'direction': raw.get('direction') if raw.get('direction') in ('BUY', 'SELL') else None,
         'order_type': raw.get('order_type') if raw.get('order_type') in ('market', 'limit', 'stop') else None,
         'timeframe': value(raw.get('timeframe')),
@@ -446,7 +446,10 @@ def compose(item, issues, source, posted_at, *, source_text=None, image=False, d
     headline = item.get('headline')
     if kind in ('other', 'analysis') and not issues and headline and not any(c.isdigit() for c in headline):
         title = headline
+    symbol = ai_extract.canonical_symbol(symbol)
     lines = [f'{icon} {symbol} | {title}' if symbol else f'{icon} {title}', '']
+    if kind == 'update':
+        lines.extend(signal_format.update_facts(source_text))
     trade = kind == 'signal' and item.get('classification') not in signal_format.UPDATE_CLASSES
     if item.get('timeframe'):
         lines.append('⏱ Timeframe: ' + timeframe_text(item))

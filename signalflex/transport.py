@@ -155,7 +155,6 @@ class TelegramTransport:
                 raise PermanentFailure('Configuration changed; automatic replay prohibited')
         if row.get('media_allowed') == []:
             raise DeliverySkipped('Direct filter: all content types disabled')
-        sender = await verified_bot(self.pool)
         async def parent_receipt(source_message_id):
             # Keep the source's reply link when the parent signal was delivered
             # to this destination; album parents match any member id.
@@ -193,9 +192,12 @@ class TelegramTransport:
                 # Both read-only requests use the configured peer. Gate file
                 # downloads and all sends on the fresh permissions and IDs.
                 peer = row['telegram_peer_id']
-                source, fetched = await asyncio.gather(
+                sender, source, fetched = await asyncio.gather(
+                    verified_bot(self.pool),
                     client.get_entity(peer), client.get_messages(peer, ids=wanted),
                     return_exceptions=True)
+            if isinstance(sender, BaseException):
+                raise sender
             if isinstance(source, BaseException):
                 raise source
             if source is None or getattr(source, 'noforwards', False):
@@ -286,6 +288,15 @@ class TelegramTransport:
                     if error is not None:
                         raise error
                     timing.downloaded()
+                    # A member may have arrived during download. Do not send
+                    # a prefix: release the job so ordered recovery can extend
+                    # the same durable snapshot before a fresh attempt.
+                    group = row.get('telegram_grouped_id')
+                    if is_album and group and len(wanted) < 10:
+                        async with asyncio.timeout(SOURCE_READ_TIMEOUT):
+                            newer = await client.get_messages(peer, min_id=max(wanted), reverse=True, limit=10)
+                        if any(getattr(m, 'grouped_id', None) == group for m in newer):
+                            raise RetryBeforeSend(3)
                     media = [str(path) for path in paths]
                     send_started = True
                     sent = await sender.send_file(destination, media if is_album else media[0],message_thread_id=thread,

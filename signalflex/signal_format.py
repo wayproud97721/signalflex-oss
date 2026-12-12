@@ -15,6 +15,21 @@ UPDATE_CLASSES = frozenset(CLASSIFICATIONS[2:8])
 DIVIDER = '━━━━━━━━━━━━━━━━━━'
 
 
+def update_facts(text):
+    """Quote explicit results and instructions, never infer prices from pip counts."""
+    facts = []
+    for sentence in re.split(r'(?<!\d)\.|\.(?!\d)|[!\n;]', text or ''):
+        if re.search(r"\?|\b(if|when|until|unless|before|after|might|would|could|will|may|should|expect|waiting|potential|not|never|no|avoid|don't|hasn't|isn't|didn't)\b", sentence, re.I):
+            continue
+        for hit in re.finditer(r'\b(?:TP|target|take profit)\s*(\d{1,2})\s+(?:hit|reached)\b', sentence, re.I):
+            facts.append('TP' + hit[1] + ' hit')
+        for pips in re.finditer(r'(?<![\d.,])([+-]\d+(?:\.\d+)?)\s*pips?\b', sentence, re.I):
+            facts.append(pips[1] + ' pips')
+        if re.search(r'\bmove\s+(?:your\s+)?(?:SL|stop loss)\s+to\s+entry\b(?!\s*[+-])', sentence, re.I):
+            facts.append('Move SL to entry')
+    return list(dict.fromkeys(facts))
+
+
 def classification(item, *, source_text=None):
     """Preserve explicit update/general intent instead of inferring a new trade."""
     proposed, kind = item.get('classification'), item.get('kind')
@@ -35,6 +50,8 @@ def classification(item, *, source_text=None):
     for label, pattern in patterns:
         if text and re.search(pattern, text):
             return label
+    if 'Move SL to entry' in update_facts(text):
+        return 'BREAK EVEN UPDATE'
     if proposed == 'UNVERIFIED SIGNAL':
         return proposed
     if kind in ('other', 'analysis'):

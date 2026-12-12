@@ -181,7 +181,9 @@ def test_ai_jobs_end_to_end_with_review_quota_pause_and_single_delivery(monkeypa
             assert await ai_engine.step(pool, provider_factory=lambda c: provider)
             job = await pool.fetchrow('SELECT * FROM ai_jobs WHERE id=$1', first)
             assert job['status'] == 'needs_review' and job['method'] == 'rule_parser' and provider.calls == 0
-            assert json.loads(job['issues']) == [] and job['output_text'] == text and job['output_kind'] == 'text'
+            assert json.loads(job['issues']) == [] and job['output_kind'] == 'text'
+            draft = job['output_text']
+            assert 'XAUUSD | BUY SIGNAL' in draft and draft.endswith(text)
 
             # 2) Image: the AI invents a take profit that is not visible -> held with an issue + alert.
             image = b'\x89PNG\r\n\x1a\n' + tag.encode()
@@ -227,7 +229,7 @@ def test_ai_jobs_end_to_end_with_review_quota_pause_and_single_delivery(monkeypa
                 encrypt(json.dumps({'token': '1:x', 'id': 42})), json.dumps({'bot_id': 42, 'peer_id': -1005550, 'thread_id': 7}))
             await pool.execute("UPDATE ai_jobs SET next_attempt_at=now() WHERE id=$1", first)
             assert await ai_engine.deliver_next(pool, lambda b: sender)
-            assert sender.sent == [('text', -1005550, text, 7)]
+            assert sender.sent == [('text', -1005550, draft, 7)]
             job = await pool.fetchrow('SELECT * FROM ai_jobs WHERE id=$1', first)
             assert job['status'] == 'delivered' and list(job['destination_message_ids']) == [101]
             assert not await ai_engine.deliver_next(pool, lambda b: sender)
@@ -251,6 +253,25 @@ def test_ai_jobs_end_to_end_with_review_quota_pause_and_single_delivery(monkeypa
             # 7) Restore isolation: suspended external effects stop all AI and Telegram calls.
             await pool.execute("INSERT INTO app_settings(key,value) VALUES('external_effects_suspended','true')")
             assert not await ai_engine.step(pool, provider_factory=lambda c: FakeProvider([]))
+
+            # Terminal inputs are deletable, but an active descendant blocks the entire operation.
+            await pool.execute('UPDATE ai_jobs SET parent_job_id=$1 WHERE id=$2', first, second)
+            await pool.execute('UPDATE ai_jobs SET parent_job_id=$1 WHERE id=$2', second, third)
+            for state in ('processing', 'sending', 'approved', 'needs_review', 'uncertain', 'queued'):
+                await pool.execute('UPDATE ai_jobs SET status=$1 WHERE id=$2', state, third)
+                with pytest.raises(HTTPException) as blocked:
+                    await ai_api.delete_job(first, request)
+                assert blocked.value.status_code == 409
+            await pool.execute("UPDATE ai_jobs SET status='failed' WHERE id=$1", second)
+            await pool.execute("UPDATE ai_jobs SET status='rejected' WHERE id=$1", third)
+            usage = await pool.fetch('SELECT * FROM ai_usage ORDER BY day,model')
+            examples = await pool.fetch('SELECT id FROM ai_examples ORDER BY id')
+            assert (await ai_api.get_job(first, request))['can_delete']
+            assert await ai_api.delete_job(first, request) == {'deleted': 3}
+            assert not await pool.fetchval('SELECT count(*) FROM ai_jobs WHERE id=ANY($1)', [first, second, third])
+            assert await pool.fetchval('SELECT count(*) FROM audit_events WHERE action=$1', f'ai_job_deleted:{first}:3')
+            assert usage == await pool.fetch('SELECT * FROM ai_usage ORDER BY day,model')
+            assert examples == await pool.fetch('SELECT id FROM ai_examples ORDER BY id')
         finally:
             await pool.execute("DELETE FROM alerts WHERE kind LIKE 'ai\\_%'")
             await pool.execute('DELETE FROM ai_jobs')
@@ -277,3 +298,60 @@ def test_suggested_model_is_newest_stable_flash_and_errors_explain_cause():
     with pytest.raises(KeyRejected) as error:
         asyncio.run(gemini([(401, leak)]).list_models())
     assert 'k' * 39 not in str(error.value) and 'ACCESS_TOKEN_TYPE_UNSUPPORTED' in str(error.value)
+
+
+@pytest.mark.parametrize('alias,symbol', [('Gold','XAUUSD'), ('SILVER','XAGUSD')])
+def test_update_and_signal_use_the_same_symbol_and_only_explicit_results(alias, symbol):
+    from signalflex import ai_analysis, signal_format
+    text = alias + ' TP1 hit, +120 pips. Move your SL to entry now and let the rest run.'
+    item = ai_analysis.clean({'symbol': alias, 'kind': 'update'}, source_text=text)
+    output = signal_format.render(item, [], None, None, delivery=True, source_text=text)
+    assert symbol + ' | TAKE PROFIT UPDATE' in output
+    assert 'TP1 hit\n+120 pips\nMove SL to entry' in output
+    assert 'Entry:' not in output and 'TP1:' not in output
+    assert not signal_format.update_facts("If TP2 hit, +20 pips. Don't move SL to entry. TP1 hit?")
+    signal, complete = rule_parse(alias + ' BUY 25 SL 24 TP 26')
+    assert complete and signal['symbol'] == symbol
+    assert not verify(clean(dict(signal, symbol=alias)), source_text=signal['visible_text'], rule=signal)
+
+
+@pytest.mark.parametrize('field,value', [('direction','SELL'), ('entry_price','27'), ('stop_loss','23'),
+    ('symbol','EURUSD'), ('take_profits',['26','28']), ('entry_zone_low','24'), ('entry_zone_high','26')])
+def test_optional_chart_disputes_do_not_weaken_core_checks(field, value):
+    item, _ = rule_parse('Gold BUY 25 SL 24 TP 26 TP2 27')
+    item.update(resistance_levels=['26','28'], support_levels=['22'])
+    other = dict(item, resistance_levels=['26.0','30'], support_levels=[])
+    assert not verify(item, check=other, image=True)
+    assert item['resistance_levels'] == ['26'] and not item['support_levels']
+    assert any('disagree' in issue for issue in verify(item, check=dict(other, **{field:value}), image=True))
+
+
+def test_chart_header_and_explicit_timeframes():
+    assert rule_parse('EURUSD SELL 1.1050 SL 1.1080 TP1 1.1020 TP2 1.0990 H1')[0]['timeframe'] == 'H1'
+    assert rule_parse('15 min chart')[0]['timeframe'] == 'M15'
+    chart = dict(chart_present=True, symbol='Gold', timeframe=None)
+    assert clean(dict(chart, visible_text='XAUUSD, 15\n2500'))['timeframe'] == 'M15'
+    assert clean(dict(chart, timeframe='15'))['timeframe'] == 'M15'
+    assert clean(dict(chart, visible_text='Price 15\nTP15'))['timeframe'] is None
+
+
+@pytest.mark.parametrize('text,reason', [('Gold TP1 hit','Trade update, not a new signal'),
+    ('Hello everyone','Not a trading signal')])
+def test_add_input_one_reason(text, reason):
+    item = clean({})
+    assert verify(item, source_text=text) == [reason]
+    assert ai_engine.plan_output(dict(input_text=text, image=None, reconstruct_chart=True), item, [reason]) == ('text',text)
+
+
+def test_manual_verified_draft_and_original():
+    text = 'Gold looking good, wait for a dip to 2650 and buy there. Protect below 2642.'
+    job = dict(input_text=text, image=None, reconstruct_chart=False)
+    item = clean(dict(is_trading_signal=True, symbol='Gold', direction='BUY', entry_price='2650', stop_loss='2642'))
+    assert not verify(item, source_text=text)
+    kind, draft = ai_engine.plan_output(job, item)
+    assert kind == 'text' and draft.endswith('Original text\n' + text)
+    assert 'XAUUSD | BUY SIGNAL' in draft and 'Entry: 2650' in draft and 'Stop Loss: 2642' in draft
+    long_text = text + ' details' * 800
+    assert ai_engine.plan_output(dict(job, input_text=long_text), item)[1].endswith(long_text)
+    item['entry_price'] = '2700'
+    assert ai_engine.plan_output(job, item, verify(item, source_text=text)) == ('text', text)

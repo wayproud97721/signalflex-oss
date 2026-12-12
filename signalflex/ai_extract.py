@@ -57,13 +57,45 @@ def empty_signal():
         'visible_text': '', 'chart_present': False, 'chart_description': '', 'uncertain_fields': [], 'notes': ''}
 
 
+def canonical_symbol(value):
+    symbol = (value or '').upper().replace('/', '').replace(' ', '')
+    return {'GOLD': 'XAUUSD', 'SILVER': 'XAGUSD'}.get(symbol, symbol or None)
+
+
+def interval(text):
+    match = re.search(r'\b([MHDW])\s*([1-9]\d{0,2})\b|\b([1-9]\d{0,2})\s*(MIN(?:UTE)?S?|M|HOURS?|H|DAYS?|D|WEEKS?|W)\b', text or '', re.I)
+    if match:
+        unit, count, reverse, suffix = match.groups()
+        return (unit or suffix)[0].upper() + (count or reverse)
+
+
+def chart_interval(signal):
+    value = signal['timeframe']
+    explicit = interval(value)
+    if explicit:
+        return explicit
+    if signal['chart_present']:
+        if value in {'1', '3', '5', '15', '30', '45'}:
+            return 'M' + value
+        header = signal['visible_text'].splitlines()[:3]
+        ticker = re.escape(signal['symbol'] or 'UNKNOWN')
+        for line in header:
+            match = re.search(rf'(?:\b(?:{ticker}|GOLD|SILVER)\b\s*[,·|]|\btimeframe\s*:|·)\s*(1|3|5|15|30|45)(?=\s*[·|,]|\s*$)', line, re.I)
+            if match:
+                return 'M' + match[1]
+            if interval(line):
+                return interval(line)
+    return value if value and not value.isdigit() else None
+
+
 def rule_parse(text):
     """Deterministic parser for plain-text signals. Returns a signal dict and
     whether it found the minimum set (symbol, direction, entry, SL or TP)."""
     signal = empty_signal()
     upper = (text or '').upper()
+    signal['timeframe'] = interval(text)
     signal['visible_text'] = text or ''
-    symbols = list(dict.fromkeys(m.replace('/', '') for m in SYMBOL_RE.findall(upper)))
+    symbols = list(dict.fromkeys(canonical_symbol(m) for m in SYMBOL_RE.findall(upper)))
     directions = list(dict.fromkeys('BUY' if d in ('BUY', 'LONG') else 'SELL' for d in DIRECTION_RE.findall(upper)))
     if len(symbols) == 1:
         signal['symbol'] = symbols[0]
@@ -118,7 +150,7 @@ SCHEMA = {'type': 'OBJECT', 'properties': {
     'uncertain_fields': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
     'notes': {'type': 'STRING'}},
     'required': ['is_trading_signal', 'symbol', 'direction', 'entry_price', 'stop_loss', 'take_profits',
-        'visible_text', 'chart_present', 'uncertain_fields']}
+        'visible_text', 'chart_present', 'timeframe', 'uncertain_fields']}
 
 PROMPT = """You are a high-fidelity transcription engine for a trading-signal relay. You are NOT a trading analyst.
 Read the authorized input below (text and/or image) and copy the trading signal exactly as written.
@@ -130,6 +162,7 @@ Strict rules:
 - support_levels / resistance_levels only when the input labels them as support/resistance (or S/R).
 - visible_text: transcribe the signal text and every price with its label, verbatim, including price tags on a chart
   (at most 800 characters). Skip the plain axis scale and unrelated text.
+- timeframe: read the chart header interval beside the ticker (15 means M15), or explicit text like H1 or 15 min chart. Never infer it from prices or axes. Use null if unclear.
 - chart_description: a short factual description of what the chart visibly shows (timeframe label, drawn lines and their labels). No predictions.
 - If any field is blurry, cut off, ambiguous or you are not fully certain, list that field name in uncertain_fields.
 - is_trading_signal is false if the input is not a trading signal.
@@ -191,7 +224,8 @@ def clean(raw):
     if signal['direction'] not in (None, 'BUY', 'SELL'):
         signal['direction'], signal['uncertain_fields'] = None, signal['uncertain_fields'] + ['direction']
     if signal['symbol']:
-        signal['symbol'] = signal['symbol'].upper().replace('/', '').replace(' ', '')
+        signal['symbol'] = canonical_symbol(signal['symbol'])
+    signal['timeframe'] = chart_interval(signal)
     return signal
 
 
@@ -211,6 +245,21 @@ def comparable(signal):
 def verify(signal, *, source_text=None, check=None, rule=None, image=False):
     """Return a list of human-readable issues. An empty list means every value
     was found in the authorized input and all independent readings agree."""
+    if not image:
+        from signalflex import signal_format
+        if signal_format.classification({}, source_text=source_text) in signal_format.UPDATE_CLASSES:
+            return ['Trade update, not a new signal']
+        if not signal.get('is_trading_signal') and not rule:
+            return ['Not a trading signal']
+    if image and check is not None:
+        # Only corroborated optional overlays may reach the review or chart.
+        check = dict(check)
+        for key in ('support_levels', 'resistance_levels'):
+            agreed = {number(v) for v in check.get(key, [])}
+            shared = [v for v in signal.get(key, []) if number(v) in agreed]
+            if comparable(signal)[key] != comparable(check)[key]:
+                signal['uncertain_fields'] = [v for v in signal.get('uncertain_fields', []) if v != key]
+            signal[key] = check[key] = shared
     issues = []
     if not signal.get('is_trading_signal'):
         issues.append('This does not look like a complete trading signal.')

@@ -2,6 +2,7 @@
 from typing import Protocol, Callable
 import asyncio
 import json
+from time import monotonic
 from contextlib import asynccontextmanager
 
 _edit_locks={}
@@ -17,7 +18,6 @@ async def serialized_edit(peer,message_id):
         _,count=_edit_locks[key]
         if count==1:_edit_locks.pop(key,None)
         else:_edit_locks[key]=(lock,count-1)
-from datetime import datetime, timezone
 from telethon import events, utils, types
 
 
@@ -32,10 +32,9 @@ def require_group_message(peer, message):
     if not isinstance(identity,(types.PeerChat,types.PeerChannel)) or utils.get_peer_id(identity) != peer:
         raise ValueError('Message is not from the selected group or channel')
 
-# Album members can arrive as separate events; wait this long after the newest
-# member's timestamp before committing the album as one signal.
-# Album members are sent in one Telegram request and arrive together; Telegram
-# dates are whole seconds, so the real wait is between 1 and 2 seconds.
+# A stable burst needs a confirming history scan. A lone member or trickling
+# upload gets a longer quiet period, restarted by every new ID.
+ALBUM_QUIET_SECONDS = 0.45
 ALBUM_SETTLE_SECONDS = 2
 # Telegram albums hold at most ten items; a full album needs no settle wait.
 ALBUM_MAX_ITEMS = 10
@@ -66,6 +65,25 @@ class Collector:
         # it can be committed. The runtime rescans them at that moment rather
         # than at the next periodic full scan.
         self.settle_retry = {}
+        self._albums = {}
+
+    def _observe_album(self, peer, group, ids):
+        key = (peer, group)
+        now = monotonic()
+        seen, last, slow = self._albums.get(key, (set(), now, False))
+        if not ids <= seen:
+            slow = slow or now - last >= 0.15
+            seen.update(ids)
+            last = now
+            self._albums[key] = seen, last, slow
+            # Bound stale hints from already checkpointed groups.
+            if len(self._albums) > 128:
+                self._albums.pop(next(iter(self._albums)))
+        window = ALBUM_SETTLE_SECONDS if slow or len(seen) == 1 else ALBUM_QUIET_SECONDS
+        if len(seen) == 2:
+            # A partial pair on restart has no reliable inter-arrival history.
+            window = max(window, 1.0)
+        return seen, window - (now - last)
 
     async def on_message(self, event):
         peer = event.chat_id
@@ -76,6 +94,9 @@ class Collector:
         if peer in self.peers and self.wake:
             # Events are hints, never writes: album members may arrive in
             # separate events and only ordered recovery may commit checkpoints.
+            message = event.message
+            if getattr(message, 'grouped_id', None) and getattr(message, 'id', None):
+                self._observe_album(peer, message.grouped_id, {message.id})
             self.wake(peer)
 
     async def on_edit(self,event):
@@ -145,6 +166,7 @@ class Collector:
 
     async def recover(self, peer: int):
         self.last_recovered_count = 0
+        self.settle_retry.pop(peer, None)
         require_group_peer(peer)
         if peer not in self.peers:
             raise ValueError("Source not authorized")
@@ -161,11 +183,13 @@ class Collector:
         for message in latest:
             require_group_message(peer,message)
         if checkpoint is None:
-            if latest and getattr(latest[0],'grouped_id',None) and (age:=(datetime.now(timezone.utc)-latest[0].date).total_seconds()) < ALBUM_SETTLE_SECONDS:
-                # Wait for an in-flight album to settle before choosing a tip;
-                # otherwise initialization can land inside that album.
-                self.settle_retry[peer]=ALBUM_SETTLE_SECONDS-age
-                return
+            if latest and getattr(latest[0], 'grouped_id', None):
+                tip = latest[0]
+                seen, remaining = self._observe_album(peer, tip.grouped_id, {tip.id})
+                if remaining > 0 or max(seen) > tip.id:
+                    self.settle_retry[peer] = max(ALBUM_QUIET_SECONDS, remaining)
+                    return
+                self._albums.pop((peer, tip.grouped_id), None)
             # New selections begin at the current tip. Never flood the destination
             # with the entire history of a newly enabled source.
             await self.store.initialize(self.account, peer, latest[0].id if latest else 0)
@@ -176,13 +200,19 @@ class Collector:
         count = 0
         async def flush(followed=False):
             if album:
-                # A just-arrived album can still be receiving its remaining items,
-                # unless a later message already follows it or it is full.
-                age=(datetime.now(timezone.utc)-album[-1].date).total_seconds()
-                if age < ALBUM_SETTLE_SECONDS and not followed and len(album) < ALBUM_MAX_ITEMS:
-                    self.settle_retry[peer]=ALBUM_SETTLE_SECONDS-age
+                group = album[0].grouped_id
+                ids = {item.id for item in album}
+                seen, remaining = self._observe_album(peer, group, ids)
+                # An event can precede history visibility. Never advance past
+                # a known missing member, even if a subsequent post is visible.
+                if any(mid > checkpoint for mid in seen - ids):
+                    self.settle_retry[peer] = max(ALBUM_QUIET_SECONDS, remaining)
+                    return False
+                if not followed and len(ids) < ALBUM_MAX_ITEMS and remaining > 0:
+                    self.settle_retry[peer] = remaining
                     return False
                 self._count_recovered(await self.store.capture_album(self.account, peer, album))
+                self._albums.pop((peer, group), None)
                 album.clear()
             return True
         async for message in self.client.iter_messages(

@@ -71,7 +71,7 @@ async def source_retest(source_id: int, body: SourceRetest, request: Request):
 
 
 class Approval(BaseModel):
-    output_text: str | None = Field(default=None, max_length=4096)
+    output_text: str | None = Field(default=None, max_length=12000)
 
 
 def image_type(data):
@@ -259,11 +259,38 @@ async def load(request, job_id):
     return row
 
 
+def deletable(row):
+    return row['status'] in ('rejected', 'failed', 'delivered') and row['original_status'] != 'sending'
+
+
+@router.delete('/ai/jobs/{job_id}')
+async def delete_job(job_id: int, request: Request):
+    # The router is owner-only. Lock parents before finding children so a
+    # concurrent replay cannot attach a job between the check and deletion.
+    async with request.app.state.pool.acquire() as conn, conn.transaction():
+        pending, locked = [job_id], set()
+        while pending:
+            rows = await conn.fetch("""SELECT id,status,original_status FROM ai_jobs
+                WHERE id=ANY($1::bigint[]) ORDER BY id FOR UPDATE""", pending)
+            if len(rows) != len(pending):
+                raise HTTPException(404, 'AI input no longer exists')
+            if not all(deletable(row) for row in rows):
+                raise HTTPException(409, 'This input or a revision is still active or awaiting review.')
+            locked.update(pending)
+            children = await conn.fetch("""SELECT id FROM ai_jobs WHERE
+                parent_job_id=ANY($1::bigint[]) OR root_job_id=ANY($1::bigint[])""", pending)
+            pending = [r['id'] for r in children if r['id'] not in locked]
+        await conn.execute('DELETE FROM ai_jobs WHERE id=ANY($1::bigint[])', list(locked))
+        await conn.execute("INSERT INTO audit_events(actor,action) VALUES('owner',$1)",
+            f'ai_job_deleted:{job_id}:{len(locked)}')
+    return {'deleted': len(locked)}
+
+
 @router.get('/ai/jobs/{job_id}')
 async def get_job(job_id: int, request: Request):
     row = await load(request, job_id)
     extraction = row['extraction']
-    return {**job_summary(row), 'example_draft': draft(row), 'input_text': row['input_text'], 'output_text': row['output_text'],
+    return {**job_summary(row), 'can_delete': deletable(row), 'example_draft': draft(row), 'input_text': row['input_text'], 'output_text': row['output_text'],
         'signal_data': json.loads(row['signal_data']) if isinstance(row['signal_data'], str) else row['signal_data'],
         'original_last_error': row['original_last_error'], 'source_edited_at': iso(row['source_edited_at']),
         'extraction': json.loads(extraction) if isinstance(extraction, str) else extraction,
