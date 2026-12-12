@@ -12,6 +12,7 @@ from signalflex.transport import TelegramTransport
 from signalflex.notifications import run_notifications, run_heartbeat
 from signalflex.retention import run_retention
 from signalflex.chatter_cleanup import run_chatter_cleanup
+from signalflex.daily_summary import run_daily_summary
 from signalflex.secrets import configuration, decrypt
 from signalflex.settings import operational_settings
 from signalflex.delivery_bot import delivery_bot_configuration
@@ -51,6 +52,7 @@ class Runtime:
         self.heartbeat = None
         self.retention = None
         self.cleanup = None
+        self.daily_summary = None
         self.bot_warm = None
         self.ai_sources = None
         self.ai_wake = None
@@ -166,7 +168,7 @@ class Runtime:
             self.status = 'standby'
             return False
         self.lock = candidate
-        store = PostgresDeliveryStore(self.pool, enabled=self.can_claim, destination=lambda:self.destination,
+        store = PostgresDeliveryStore(self.pool,parallel=True, enabled=self.can_claim, destination=lambda:self.destination,
             retry_limit=lambda:self.policy['retry_limit'])
         await recovery_history.interrupt_unfinished(self.pool)
         await store.recover()
@@ -187,7 +189,8 @@ class Runtime:
         self.notifications = asyncio.create_task(run_notifications(self.pool))
         self.heartbeat = asyncio.create_task(run_heartbeat(self.pool,lambda:self.status in ('running','configuration_ready')))
         self.retention = asyncio.create_task(run_retention(self.pool))
-        self.cleanup = asyncio.create_task(run_chatter_cleanup(self.pool))
+        self.cleanup = asyncio.create_task(run_chatter_cleanup(self.pool, clients=self.clients, ownership_check=self.verify_ownership))
+        self.daily_summary = asyncio.create_task(run_daily_summary(self.pool, self.can_claim))
         from signalflex.bot_delivery import keep_warm
         self.bot_warm = asyncio.create_task(keep_warm(self.pool,lambda:self.delivery_enabled and not self.closing))
         # Private AI analysis of opted-in restricted sources reuses the collector clients;
@@ -442,7 +445,7 @@ class Runtime:
         self.recovery_wake.clear()
         self.expected_accounts.clear()
         if self.worker and not self.closing:
-            store = PostgresDeliveryStore(self.pool,enabled=self.can_claim,destination=lambda:self.destination,
+            store = PostgresDeliveryStore(self.pool,parallel=True,enabled=self.can_claim,destination=lambda:self.destination,
                 retry_limit=lambda:self.policy['retry_limit'])
             self.worker = asyncio.create_task(run_worker(store,TelegramTransport(self.pool,self.clients),self.delivery_wake))
         if self.edit_worker and not self.closing:
@@ -482,7 +485,7 @@ class Runtime:
 
     def _cancel_group(self):
         self.delivery_enabled = False
-        tasks = [t for t in [self.worker,self.edit_worker,self.notifications,self.heartbeat,self.retention,self.cleanup,self.bot_warm,self.ai_sources,self.supervisor] if t]
+        tasks = [t for t in [self.worker,self.edit_worker,self.notifications,self.heartbeat,self.retention,self.cleanup,self.daily_summary,self.bot_warm,self.ai_sources,self.supervisor] if t]
         tasks += [task for _,task in self.tasks.values()]
         for task in tasks:
             if not task.cancelling():
@@ -491,7 +494,7 @@ class Runtime:
 
     async def stop_group(self):
         await asyncio.gather(*self._cancel_group(), return_exceptions=True)
-        self.worker = self.edit_worker = self.notifications = self.heartbeat = self.retention = self.cleanup = self.bot_warm = self.ai_sources = self.supervisor = None
+        self.worker = self.edit_worker = self.notifications = self.heartbeat = self.retention = self.cleanup = self.daily_summary = self.bot_warm = self.ai_sources = self.supervisor = None
         self.tasks.clear()
         self.clients.clear()
         self.last_scan.clear()

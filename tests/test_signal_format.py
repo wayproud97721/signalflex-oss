@@ -132,7 +132,7 @@ def test_both_ai_routes_use_latest_owner_format():
     output = ai_analysis.standardized_compose(item, [], 'Example', None)
     assert output.startswith('🟢 ')
     assert item['analysis'] in output
-    assert 'From Source: Example' in output
+    assert output.endswith('📡 Example')
 
 
 def test_ambiguous_classification_never_gets_new_signal_label():

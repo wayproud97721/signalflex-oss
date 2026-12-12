@@ -95,7 +95,7 @@ function TestResult({result}){
 }
 
 function Usage({usage,primary,children}){
- const t=usage.totals;const periods=[['today','Today (Dhaka)'],['last_7_days','Last 7 days'],['last_30_days','Last 30 days'],['all_time','All time (90 days kept)']];
+ const t=usage.totals;const periods=[['today','Today (Dhaka)'],['last_7_days','Last 7 days'],['last_30_days','Last 30 days'],['all_time','All time']];
  const m=t.last_30_days;const rate=m.calls?Math.round(100*m.succeeded/m.calls)+'%':'—';
  return <section className="aic-panel"><div className="aic-head"><div><h2>Usage and cost</h2><p>USD since midnight in Dhaka, including tests. No spending limit.</p></div></div>
   <div className="aic-kpis"><div><span>Cost today</span><b>{money(t.today.cost_usd)}</b><small>{num(t.today.calls)} requests</small></div><div><span>Cost, 30 days</span><b>{money(m.cost_usd)}</b><small>{num(m.calls)} requests</small></div><div><span>Success rate, 30 days</span><b>{rate}</b><small>{num(m.failed)} failed</small></div><div><span>In use now</span><b className="aic-kpi-text">{primary?primary.model:'none'}</b><small>{primary?primary.name:'Add a connection'}</small></div></div>

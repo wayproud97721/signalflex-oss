@@ -1,5 +1,5 @@
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, StrictInt
 import asyncpg
 import json
 from typing import Literal
@@ -786,16 +786,93 @@ async def purge_account(item_id: int, body: Purge, request: Request):
                 await conn.execute('INSERT INTO audit_events(actor,action) VALUES($1,$2)',request.state.principal['email'],f"accounts_purged:{item_id}:{row['label']}")
     return {'deleted':True,'id':item_id}
 
+class SourcePurge(Purge):
+    remove_test_reports: StrictBool = False
+    typed_name: str | None = None
+    preview: dict[str, StrictInt] | None = None
+
+
+# The metric views count each receipt exactly once, including earlier cleanup.
+# Job IDs are the only link to calls. Never infer a source from labels or dates.
+_PURGE_COUNTS = '''
+    WITH m AS (SELECT id FROM metric_messages WHERE source_id=$1),
+         j AS (SELECT id FROM metric_ai_jobs WHERE source_id=$1)
+    SELECT s.id AS source_id,
+        (SELECT count(*) FROM m) AS messages,
+        (SELECT count(*) FROM metric_deliveries WHERE message_id IN (SELECT id FROM m)) AS deliveries,
+        (SELECT count(*) FROM metric_edit_jobs WHERE message_id IN (SELECT id FROM m)) AS edits,
+        (SELECT count(*) FROM j) AS ai_jobs,
+        (SELECT count(*) FROM metric_ai_calls WHERE job_id IN (SELECT id FROM j)) AS ai_calls,
+        (SELECT count(*) FROM signal_ledger WHERE source_id=$1) AS ledger
+    FROM sources s WHERE s.id=$1 AND s.archived_at IS NOT NULL'''
+
+
+@router.get('/archive/sources/{item_id}/purge-preview')
+async def source_purge_preview(item_id: int, request: Request):
+    require_owner(request)
+    counts = await request.app.state.pool.fetchrow(_PURGE_COUNTS, item_id)
+    if not counts:
+        raise HTTPException(404, 'Archived source not found')
+    return dict(counts)
+
+
+async def remove_test_activity(conn, row, body):
+    from signalflex.signal_ledger import LOCK
+
+    sid = row['id']
+    if body.typed_name != (row['title'].strip() or str(row['telegram_peer_id'])):
+        raise HTTPException(422, 'Type the archived source name to confirm.')
+    # Serialize with receipt backfill and prevent workers claiming pending rows.
+    await conn.execute('SELECT pg_advisory_xact_lock($1::bigint)', LOCK)
+    await conn.execute('SELECT id FROM ai_jobs WHERE source_id=$1 FOR UPDATE', sid)
+    if await conn.fetchval('''SELECT EXISTS(SELECT 1 FROM ai_jobs WHERE source_id=$1
+            AND (status IN ('processing','sending') OR original_status='sending'))''', sid):
+        raise HTTPException(409, 'AI work is in progress. Try again when it finishes.')
+    counts = dict(await conn.fetchrow(_PURGE_COUNTS, sid))
+    if counts != body.preview:
+        raise HTTPException(409, 'Counts changed. Close and reopen this dialog to review them.')
+    # The ledger self-reference uses ON DELETE SET NULL.
+    deleted = await conn.execute('DELETE FROM signal_ledger WHERE source_id=$1', sid)
+    if deleted != f"DELETE {counts['ledger']}":
+        raise HTTPException(409, 'Ledger changed. Reopen the dialog and try again.')
+    await conn.execute('''DELETE FROM ai_calls WHERE job_id IN
+        (SELECT id FROM metric_ai_jobs WHERE source_id=$1)''', sid)
+    await conn.execute('DELETE FROM ai_jobs WHERE source_id=$1', sid)
+    await conn.execute('DELETE FROM pilotx_export_identities WHERE source_id=$1', sid)
+    return counts
+
+
+async def remove_test_metrics(conn, counts):
+    # Run last, after every BEFORE DELETE archive trigger, in the same transaction.
+    # Never disable shared triggers. Keep parent IDs until their children are gone.
+    for key, predicate in (
+        ('ai_calls', 'job_id IN (SELECT id FROM stats_ai_jobs WHERE source_id=$1)'),
+        ('ai_jobs', 'source_id=$1'),
+        ('edits', 'message_id IN (SELECT id FROM stats_messages WHERE source_id=$1)'),
+        ('deliveries', 'message_id IN (SELECT id FROM stats_messages WHERE source_id=$1)'),
+        ('messages', 'source_id=$1'),
+    ):
+        table = 'edit_jobs' if key == 'edits' else key
+        result = await conn.execute(f'DELETE FROM stats_{table} WHERE {predicate}', counts['source_id'])
+        if result != f'DELETE {counts[key]}':
+            raise HTTPException(409, 'Report counts changed. Reopen the dialog and try again.')
+
+
 @router.post('/archive/sources/{item_id}/purge')
-async def purge_source(item_id: int, body: Purge, request: Request):
+async def purge_source(item_id: int, body: SourcePurge, request: Request):
     require_owner(request)
     async with live_configuration(request):
         async with request.app.state.pool.acquire() as conn:
             async with conn.transaction():
-                row=await conn.fetchrow('SELECT id,title FROM sources WHERE id=$1 AND archived_at IS NOT NULL FOR UPDATE',item_id)
+                row=await conn.fetchrow('SELECT id,title,telegram_peer_id FROM sources WHERE id=$1 AND archived_at IS NOT NULL FOR UPDATE',item_id)
                 if row is None:
                     raise HTTPException(404,'Archived source not found')
                 messages='SELECT id FROM messages WHERE source_id=$1'
+                counts = None
+                if body.remove_test_reports:
+                    counts = await remove_test_activity(conn, row, body)
+                    await conn.execute(f'SELECT id FROM deliveries WHERE message_id IN ({messages}) FOR UPDATE', item_id)
+                    await conn.execute(f'SELECT id FROM edit_jobs WHERE message_id IN ({messages}) FOR UPDATE', item_id)
                 busy=await conn.fetchval(f'''SELECT EXISTS(SELECT 1 FROM deliveries WHERE message_id IN ({messages}) AND status='sending')
                     OR EXISTS(SELECT 1 FROM edit_jobs WHERE message_id IN ({messages}) AND status='sending')''',item_id)
                 if busy:
@@ -807,5 +884,10 @@ async def purge_source(item_id: int, body: Purge, request: Request):
                             'DELETE FROM recovery_runs WHERE source_id=$1','DELETE FROM checkpoints WHERE source_id=$1',
                             'DELETE FROM account_sources WHERE source_id=$1','DELETE FROM sources WHERE id=$1'):
                     await conn.execute(sql,item_id)
-                await conn.execute('INSERT INTO audit_events(actor,action) VALUES($1,$2)',request.state.principal['email'],f"sources_purged:{item_id}:{row['title'][:80]}")
+                if counts:
+                    await remove_test_metrics(conn, counts)
+                    action = 'test_source_purged:' + json.dumps(counts, sort_keys=True)
+                else:
+                    action = f"sources_purged:{item_id}:{row['title'][:80]}"
+                await conn.execute('INSERT INTO audit_events(actor,action) VALUES($1,$2)', request.state.principal['email'], action)
     return {'deleted':True,'id':item_id}

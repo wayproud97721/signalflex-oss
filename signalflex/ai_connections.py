@@ -11,12 +11,14 @@ import asyncio
 import json
 import time
 from datetime import datetime, timedelta, timezone
+from contextvars import ContextVar
 from decimal import Decimal
 from signalflex.secrets import decrypt, encrypt
 from signalflex.ai_examples import prepare_prompt
 from signalflex.ai_provider import (DEFAULT_MODEL, KeyRejected, ProviderError, ProviderUnavailable,
     QuotaExhausted, provider_for_connection, suggest_model)
 
+current_job = ContextVar('current_job', default=None)
 CALL_TIMEOUT = 120
 # A busy provider (HTTP 503/529 "high demand", overloaded) is retried on the same
 # connection after these pauses before the next fallback connection is tried.
@@ -124,6 +126,12 @@ def effective_prices(row, model=None):
 def cost_of(row, usage):
     if usage.get('cost_usd') is not None:
         return Decimal(str(usage['cost_usd'])), 'provider'
+    # The free router may report the resolved model without the free suffix.
+    # A charge explicitly reported by the provider always wins above.
+    if row['provider'] == 'openrouter':
+        requested = row['model'].strip().lower()
+        if requested == 'openrouter/free' or requested.endswith(':free'):
+            return Decimal(0), 'price'
     prices = effective_prices(row, usage.get('model'))
     if not prices:
         return None, 'unknown'
@@ -143,9 +151,9 @@ def describe(error):
 async def record_success(pool, row, usage, latency_ms, *, purpose, fallback=False, is_test=False, example_ids=()):
     cost, source = cost_of(row, usage)
     await pool.execute("""INSERT INTO ai_calls(connection_id,connection_name,provider,model,purpose,ok,is_test,fallback,input_tokens,
-        output_tokens,cost_usd,cost_source,latency_ms,example_ids) VALUES($1,$2,$3,$4,$5,true,$6,$7,$8,$9,$10,$11,$12,$13)""",
+        output_tokens,cost_usd,cost_source,latency_ms,example_ids,job_id) VALUES($1,$2,$3,$4,$5,true,$6,$7,$8,$9,$10,$11,$12,$13,$14)""",
         row['id'], row['name'], row['provider'], str(usage.get('model') or row['model'])[:150], purpose, is_test, fallback,
-        int(usage.get('input_tokens', 0)), int(usage.get('output_tokens', 0)), cost, source, latency_ms, list(example_ids))
+        int(usage.get('input_tokens', 0)), int(usage.get('output_tokens', 0)), cost, source, latency_ms, list(example_ids), current_job.get())
     await pool.execute("""UPDATE ai_connections SET status='ok',status_message=NULL,last_checked_at=now(),last_ok_at=now(),
         last_latency_ms=$2,consecutive_failures=0,paused_until=NULL WHERE id=$1""", row['id'], latency_ms)
     if row['status'] in ('error', 'quota', 'unavailable'):
@@ -159,9 +167,9 @@ async def record_success(pool, row, usage, latency_ms, *, purpose, fallback=Fals
 async def record_failure(pool, row, error, latency_ms, *, purpose, fallback=False, is_test=False, example_ids=()):
     message = describe(error)
     await pool.execute("""INSERT INTO ai_calls(connection_id,connection_name,provider,model,purpose,ok,is_test,fallback,error_kind,
-        error_message,http_status,latency_ms,example_ids) VALUES($1,$2,$3,$4,$5,false,$6,$7,$8,$9,$10,$11,$12)""",
+        error_message,http_status,latency_ms,example_ids,job_id) VALUES($1,$2,$3,$4,$5,false,$6,$7,$8,$9,$10,$11,$12,$13)""",
         row['id'], row['name'], row['provider'], row['model'], purpose, is_test, fallback, getattr(error, 'kind', 'rejected'),
-        message, getattr(error, 'http_status', None), latency_ms, list(example_ids))
+        message, getattr(error, 'http_status', None), latency_ms, list(example_ids), current_job.get())
     status = {'quota': 'quota', 'unavailable': 'unavailable'}.get(getattr(error, 'kind', ''), 'error')
     paused = error.resume_at if isinstance(error, QuotaExhausted) else None
     await pool.execute("""UPDATE ai_connections SET status=$2,status_message=$3,last_checked_at=now(),last_error_at=now(),
@@ -354,16 +362,16 @@ async def usage_summary(pool):
             count(*) FILTER (WHERE NOT ok AND NOT is_test) failed, count(*) FILTER (WHERE is_test) tests,
             coalesce(sum(input_tokens),0) input_tokens, coalesce(sum(output_tokens),0) output_tokens,
             coalesce(sum(cost_usd),0) cost_usd, count(*) FILTER (WHERE ok AND cost_source='unknown') unpriced
-            FROM ai_calls WHERE at>=$1""", since)
+            FROM metric_ai_calls WHERE at>=$1""", since)
         totals[name] = {k: number(v) for k, v in dict(r).items()}
     per = await pool.fetch("""SELECT connection_id, connection_name, provider, model, count(*) calls, count(*) FILTER (WHERE ok) succeeded,
         count(*) FILTER (WHERE NOT ok) failed, coalesce(sum(input_tokens),0) input_tokens, coalesce(sum(output_tokens),0) output_tokens,
-        coalesce(sum(cost_usd),0) cost_usd FROM ai_calls WHERE at>=now()-interval '30 days'
+        coalesce(sum(cost_usd),0) cost_usd FROM metric_ai_calls WHERE at>=now()-interval '30 days'
         GROUP BY connection_id, connection_name, provider, model ORDER BY cost_usd DESC, calls DESC LIMIT 50""")
     # The 30-day model breakdown is capped and cannot represent today's spend.
     daily = await pool.fetch("""SELECT connection_id, coalesce(sum(cost_usd),0) cost_usd,
         count(*) FILTER (WHERE ok AND cost_source='unknown') unpriced
-        FROM ai_calls WHERE at>=$1 GROUP BY connection_id ORDER BY connection_id""", periods['today'])
+        FROM metric_ai_calls WHERE at>=$1 GROUP BY connection_id ORDER BY connection_id""", periods['today'])
     return {'totals': totals,
         'today_by_connection': [{k: number(v) for k, v in dict(r).items()} for r in daily],
         'by_connection': [{k: number(v) for k, v in dict(r).items()} for r in per], 'spending_limit': None}
@@ -382,8 +390,8 @@ async def recent_events(pool, limit=50, connection_id=None):
 
 
 async def prune(pool, days=RETENTION_DAYS):
-    await pool.execute('DELETE FROM ai_calls WHERE at<now()-make_interval(days => $1)', days)
-    await pool.execute('DELETE FROM ai_connection_events WHERE at<now()-make_interval(days => $1)', days)
+    # Central retention owns cleanup. Preserve billing and connection history.
+    return 0
 
 
 async def import_legacy_key(pool):

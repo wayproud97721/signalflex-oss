@@ -16,9 +16,9 @@ def test_metrics_keep_fanout_separate_and_compare_only_completed_outcomes():
             async with conn.transaction():
                 await conn.execute("""
                     CREATE TEMP TABLE sources(id int PRIMARY KEY, title text);
-                    CREATE TEMP TABLE messages(id int PRIMARY KEY, source_id int,
+                    CREATE TEMP TABLE metric_messages(id int PRIMARY KEY, source_id int,
                         posted_at timestamptz, captured_at timestamptz);
-                    CREATE TEMP TABLE deliveries(message_id int, status text, delivered_at timestamptz);
+                    CREATE TEMP TABLE main_deliveries(message_id int, status text, delivered_at timestamptz);
                 """)
                 empty = await overview_metrics(conn)
                 assert empty["rate"] is None and empty["prior_p95"] is None
@@ -27,11 +27,11 @@ def test_metrics_keep_fanout_separate_and_compare_only_completed_outcomes():
                 assert all(row["messages"] == row["deliveries"] == 0 for row in empty["daily"])
                 await conn.execute("""
                     INSERT INTO sources VALUES(1,'Desk'),(2,'Archive');
-                    INSERT INTO messages VALUES
+                    INSERT INTO metric_messages VALUES
                       (1,1,now()-interval '15 minutes 3 seconds',now()-interval '15 minutes'),
                       (2,1,now()-interval '25 hours 5 seconds',now()-interval '25 hours'),
                       (3,2,now()-interval '8 days',now()-interval '8 days');
-                    INSERT INTO deliveries VALUES
+                    INSERT INTO main_deliveries VALUES
                       (1,'delivered',now()-interval '15 minutes'),
                       (1,'delivered',now()-interval '15 minutes'),
                       (1,'failed',NULL),(1,'uncertain',NULL),(1,'incomplete',NULL),

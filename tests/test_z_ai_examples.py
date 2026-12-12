@@ -86,7 +86,7 @@ def test_each_attempt_logs_ids_without_example_contents(fail, monkeypatch):
             else:
                 await call
         insert = pool.execute.await_args_list[0].args
-        assert 'example_ids' in insert[0] and insert[-1] == [17]
+        assert 'example_ids' in insert[0] and insert[-2] == [17] and insert[-1] is None and 'job_id' in insert[0]
         assert 'synthetic pair' not in str(pool.execute.await_args_list)
     asyncio.run(run())
 

@@ -19,10 +19,10 @@ Open **Destinations → Source routing**. For a direct source, choose **Filter**
 | Use default | Remove the custom filter and inherit the original delivery behavior. |
 | Text only | Send available text and captions without attachments. |
 | All supported | Select every supported type. Telegram restrictions and size limits still apply. |
-| Individual checkboxes | Allow text and captions, images, GIFs, stickers, videos, files, audio and voice, poll snapshots or other supported content independently. |
+| Individual checkboxes | Allow text and captions, images, GIFs, stickers, videos, files, audio and voice, polls or other supported content independently. |
 | Block all | Clear all checks and confirm to stop copies on this pair. |
 
-Turning off text also removes source captions. A poll snapshot contains the question and options without votes. Other includes dice results. An explicit filter can override an extra group's text-only default. Main filters follow the main group when its destination changes. Review filters before switching groups.
+Turning off text also removes source captions. A copied poll opens a new vote with its own results. Hidden quiz answers and unsupported attachments are held. Other includes dice results. An explicit filter can override an extra group's text-only default. Main filters follow the main group when its destination changes. Review filters before switching groups.
 
 ## Verify a delivery
 

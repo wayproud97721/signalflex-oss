@@ -135,3 +135,102 @@ def test_configuration_changes_apply_live_while_forwarding_enabled(workspace,mon
         assert len(applied)>=9
     finally:
         c.portal.call(c.app.state.pool.execute,"UPDATE app_settings SET value='false' WHERE key='enabled'")
+
+
+def test_owner_test_reports_are_atomic_and_source_scoped(workspace, monkeypatch):
+    import json
+    from datetime import timedelta
+    from fastapi import HTTPException
+    from signalflex import management, daily_summary
+    from signalflex.overview_metrics import report_metrics
+
+    c, owner, people, accounts = workspace
+    pool, run = c.app.state.pool, c.portal.call
+    peer = -int(uuid.uuid4().hex[:11], 16)
+
+    async def seed(account, symbol):
+        sid = await pool.fetchval("""INSERT INTO sources(telegram_peer_id,title,archived_at,enabled)
+            VALUES($1,'Sample channel',now(),false) RETURNING id""", -int(uuid.uuid4().hex[:11], 16))
+        for i in (1, 2):
+            mid = await pool.fetchval("""INSERT INTO messages(source_id,telegram_message_id,posted_at,captured_by_account_id)
+                VALUES($1,$2,now()-interval '5 seconds',$3) RETURNING id""", sid, i, account)
+            did = await pool.fetchval("""INSERT INTO deliveries(message_id,destination_peer_id,status,delivered_at)
+                VALUES($1,$2,'delivered',now()) RETURNING id""", mid, peer)
+            await pool.execute("INSERT INTO message_revisions(message_id,revision,text,entities_json,content_hash) VALUES($1,1,'x','[]','h')", mid)
+            await pool.execute('INSERT INTO edit_jobs(delivery_id,message_id,revision) VALUES($1,$2,1)', did, mid)
+            await pool.execute("""INSERT INTO signal_ledger(origin,receipt_id,source_id,source_title,source_message_ids,
+                destination_peer_id,delivered_at,kind,status,symbol,side,entry_price)
+                VALUES('direct',$1,$2,'Sample channel',ARRAY[1],$3,now()-interval '2 hours','signal','open',$4,'BUY','123')""",
+                did, sid, peer, symbol)
+            job = await pool.fetchval("""INSERT INTO ai_jobs(source_id,origin,authorized_confirmed,source_label,
+                input_sha256,status) VALUES($1,'restricted_source',true,'Sample channel','sample','rejected') RETURNING id""", sid)
+            call = await pool.fetchval("""INSERT INTO ai_calls(connection_name,provider,model,ok,input_tokens,output_tokens,
+                cost_usd,job_id) VALUES('sample','openrouter','fixture',true,110,12,0.002,$1) RETURNING id""", job)
+            if i == 1:
+                for table in ('edit_jobs', 'message_revisions', 'deliveries'):
+                    await pool.execute(f'DELETE FROM {table} WHERE message_id=$1', mid)
+                await pool.execute('DELETE FROM messages WHERE id=$1', mid)
+                await pool.execute('DELETE FROM ai_jobs WHERE id=$1', job)
+            else:
+                await pool.execute('DELETE FROM ai_calls WHERE id=$1', call)
+        return sid
+
+    async def snapshot():
+        async with pool.acquire() as conn:
+            tx = conn.transaction()
+            await tx.start()
+            try:
+                await conn.execute("DELETE FROM app_settings WHERE key='destination_thread_id'")
+                await conn.execute("""INSERT INTO app_settings(key,value) VALUES('destination',$1)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value""", str(peer))
+                today = await conn.fetchval("SELECT (now() AT TIME ZONE 'Asia/Dhaka')::date")
+                periods = ('24h', '7d', '30d', 'all', 'custom')
+                reports = [await report_metrics(conn, period, today-timedelta(days=2), today) for period in periods]
+                return [(r['totals'], {s['source_id']: s for s in r['sources']}) for r in reports]
+            finally:
+                await tx.rollback()
+
+    day = run(pool.fetchval, "SELECT ((now()-interval '2 hours') AT TIME ZONE 'Asia/Dhaka'+interval '1 minute')::date")
+
+    def summary():
+        return ' '.join(run(daily_summary.preview, pool, day, peer, None))
+
+    sid = run(seed, accounts['owner'], 'XAUUSD')
+    other = run(seed, accounts['member'], 'EURUSD')
+    url = f'/api/archive/sources/{sid}/purge'
+    counts = c.get(url+'-preview', headers=owner).json()
+    assert counts == dict(source_id=sid, messages=2, deliveries=2, edits=2, ai_jobs=2, ai_calls=2, ledger=2)
+    body = dict(confirm=True, typed_name='Sample channel', remove_test_reports=True, preview=counts)
+    for headers, _ in people.values():
+        assert c.get(url+'-preview', headers=headers).status_code == 403
+        assert c.post(url, headers=headers, json=body).status_code == 403
+    for change, status in [({'typed_name': 'wrong'}, 422), ({'preview': dict(counts, ledger=1)}, 409),
+                           ({'preview': dict(counts, source_id=other)}, 409), ({'remove_test_reports': 'true'}, 422)]:
+        assert c.post(url, headers=owner, json={**body, **change}).status_code == status
+    before = run(snapshot)
+    assert 'XAUUSD' in summary() and 'EURUSD' in summary()
+    original = management.remove_test_metrics
+
+    async def fail_after_delete(conn, counts):
+        await original(conn, counts)
+        raise HTTPException(409, 'Synthetic failure')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(management, 'remove_test_metrics', fail_after_delete)
+        assert c.post(url, headers=owner, json=body).status_code == 409
+    assert c.get(url+'-preview', headers=owner).json() == counts
+    assert run(snapshot) == before
+    assert run(pool.fetchval, 'SELECT count(*) FROM messages WHERE source_id=$1', sid) == 1
+    assert c.post(url, headers=owner, json=body).status_code == 200
+    assert 'XAUUSD' not in summary() and 'EURUSD' in summary()
+    audit = run(pool.fetchval, "SELECT action FROM audit_events WHERE action LIKE 'test_source_purged:%' ORDER BY id DESC LIMIT 1")
+    assert json.loads(audit.split(':', 1)[1]) == counts
+    after = run(snapshot)
+    for (_, prev), (_, now) in zip(before, after):
+        assert prev[sid]['signals'] == 2 and prev[sid]['tokens'] == 244
+        assert prev[other]['calls'] == 2 and prev[other]['cost'] > 0
+        assert now == {k: v for k, v in prev.items() if k != sid}
+    # The normal delete retains the reports, including AI usage and daily summary.
+    assert c.post(f'/api/archive/sources/{other}/purge', headers=owner, json={'confirm': True}).status_code == 200
+    assert 'EURUSD' in summary()
+    assert [r[0] for r in run(snapshot)] == [r[0] for r in after]

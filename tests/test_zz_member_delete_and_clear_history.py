@@ -85,7 +85,8 @@ def test_clear_history_deletes_chosen_history_and_keeps_open_work(headers):
             return done,open_,fresh
         done,open_,fresh=c.portal.call(seed)
         summary=c.get('/api/history/summary',headers=owner).json()
-        assert summary['activity']>=1 and summary['messages']>=2 and summary['ai']>=1
+        assert summary['activity']>=1 and summary['messages']>=1 and summary['ai']>=1
+        assert summary['messages']==fetch("SELECT count(*) FROM messages WHERE captured_at<now()-interval '1 day'")
         assert c.post('/api/history/clear',headers=owner,json={}).status_code==422
         # Only the activity log first: messages stay.
         r=c.post('/api/history/clear',headers=owner,json={'activity':True})

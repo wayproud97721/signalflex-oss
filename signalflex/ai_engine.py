@@ -18,7 +18,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from signalflex.secrets import decrypt, encrypt
-from signalflex import ai_extract, ai_analysis, ai_connections, signal_format
+from signalflex import ai_extract, ai_analysis, ai_connections, signal_format, restricted_posts
 from signalflex.error_location import error_location
 from signalflex.runtime_ownership import RuntimeNotOwner, STANDBY_RETRY_SECONDS
 from signalflex.ai_provider import (DEFAULT_MODEL, KeyRejected, ProviderError, ProviderRejected,
@@ -26,7 +26,6 @@ from signalflex.ai_provider import (DEFAULT_MODEL, KeyRejected, ProviderError, P
 from signalflex.ai_render import render_levels_chart
 
 log = logging.getLogger('signalflex.ai')
-RETENTION_DAYS = 90
 MAX_ATTEMPTS = 6
 CAPTION_LIMIT = 1024
 RECONSTRUCTED_NOTE = 'Reconstructed chart from verified levels. Not the original chart.'
@@ -82,7 +81,6 @@ async def record_usage(pool, model, *, ok=False, failed=False, quota=False, usag
         model, int(ok), int(failed), int(quota), usage.get('input_tokens', 0), usage.get('output_tokens', 0))
 
 
-IMAGE_KEEP_HOURS = 6
 AI_IMAGE_SIDE = 1600
 AI_IMAGE_BYTES = 1_500_000
 
@@ -170,7 +168,7 @@ async def extract(pool, job, config, provider):
     small, mime = for_ai(image, job['image_mime'])
     prompt = ai_extract.ai_prompt(text)
     check, method = None, 'ai'
-    if image is not None and config['double_check_images']:
+    if image is not None and (config['double_check_images'] or isinstance(provider, restricted_posts.FreeRouter)):
         # Both readings run at the same time: the check costs no extra waiting.
         first, check = await asyncio.gather(call(pool, provider, model, prompt, small, mime),
             call(pool, provider, model, prompt, small, mime))
@@ -197,7 +195,9 @@ def plan_output(job, signal, issues=()):
 
 
 def analysis_output_kind(job, item, config):
-    """Which picture goes with an analysis post."""
+    """Restricted originals never accompany analysis, even on retry."""
+    if restricted_posts.restricted(job):
+        return 'analysis'
     if job['image'] is not None and config['analysis_attach_own_image']:
         return 'analysis_image'
     if config['analysis_attach_chart'] and item['kind'] in ('signal', 'analysis'):
@@ -209,6 +209,23 @@ def analysis_output_kind(job, item, config):
     return 'analysis'
 
 
+async def analyze_input(pool, provider, model, text, small, mime, image):
+    from signalflex.ai_review_route import interpret, resolve_levels
+    if isinstance(provider, ai_connections.GatewayProvider):
+        return await interpret(pool, provider, text, small, mime, image)
+
+    # Injected providers use the same field checks as the production gateway.
+    async def read():
+        raw = await call(pool, provider, model, ai_analysis.prompt(text), small, mime, ai_analysis.SCHEMA)
+        item = ai_analysis.clean(raw, source_text=text)
+        issues = ai_analysis.verify(item, source_text=text, image=image is not None, standardized=True)
+        return 'injected', item, issues
+
+    readings = await asyncio.gather(read(), read()) if image is not None else [await read()]
+    _, item, issues = readings[0]
+    return resolve_levels(item, issues, text, readings=readings if image is not None else ())
+
+
 async def process_analysis(pool, job, config, provider):
     """A post from an opted-in restricted source: the AI writes its own analysis."""
     if ai_analysis.is_stale(job['posted_at'], config['analysis_max_age_minutes']):
@@ -217,27 +234,21 @@ async def process_analysis(pool, job, config, provider):
         return 'failed'
     if job['input_text'] is None and job['image'] is None:
         await pool.execute("""UPDATE ai_jobs SET status='failed',last_error=$2,updated_at=now() WHERE id=$1 AND status='processing'""",
-            job['id'], 'The post was already erased (kept 24 hours only)')
+            job['id'], 'The original input is no longer available')
         return 'failed'
     if provider is None:
         raise KeyRejected('AI is disabled or has no API key')
     text, image, model = job['input_text'], job['image'], config['model']
-    prompt = ai_analysis.prompt(text)
     small, mime = for_ai(image, job['image_mime'])
-    check = None
-    if image is not None and config['double_check_images']:
-        # Both readings run at the same time: the check costs no extra waiting.
-        first, second = await asyncio.gather(call(pool, provider, model, prompt, small, mime, ai_analysis.SCHEMA),
-            call(pool, provider, model, prompt, small, mime, ai_analysis.SCHEMA))
-        item = ai_analysis.clean(first, source_text=text)
-        check = ai_analysis.clean(second) if item['kind'] != 'other' else None
-    else:
-        item = ai_analysis.clean(await call(pool, provider, model, prompt, small, mime, ai_analysis.SCHEMA), source_text=text)
-    issues = ai_analysis.verify(item, source_text=text, check=check, image=bool(image))
-    output = signal_format.render(item, issues, job['source_label'], job['posted_at'],
+    item, issues = await analyze_input(pool, provider, model, text, small, mime, image)
+    if await restricted_posts.reject_chat(pool, job, item, issues):
+        return 'rejected'
+    from signalflex.ai_review_route import safe_reading
+    safe = safe_reading(item, issues)
+    output = signal_format.render(safe, issues, job['source_label'], job['posted_at'],
                                   delivery=True, source_text=text, image=bool(image))
     kind = analysis_output_kind(job, item, config)
-    if item['kind'] == 'other':
+    if item['kind'] == 'other' and not job.get('sender_trusted'):
         status, error = 'rejected', 'Not trading content; not sent'
     else:
         status, error = ('needs_review' if issues and config['analysis_hold_uncertain'] else 'approved'), None
@@ -255,13 +266,10 @@ async def process_standardized(pool, job, config, provider):
         raise KeyRejected('The selected AI connection is unavailable')
     text, image = job['input_text'], job['image']
     small, mime = await asyncio.to_thread(for_ai, image, job['image_mime'], enlarge=True)
-    from signalflex.ai_review_route import interpret, safe_reading
-    if isinstance(provider, ai_connections.GatewayProvider):
-        item, issues = await interpret(pool, provider, text, small, mime, image)
-    else:
-        raw = await call(pool, provider, config['model'], ai_analysis.prompt(text), small, mime, ai_analysis.SCHEMA)
-        item = ai_analysis.clean(raw, source_text=text)
-        issues = ai_analysis.verify(item, source_text=text, image=image is not None, standardized=True)
+    from signalflex.ai_review_route import safe_reading
+    item, issues = await analyze_input(pool, provider, config['model'], text, small, mime, image)
+    if await restricted_posts.reject_chat(pool, job, item, issues):
+        return 'rejected'
     safe = safe_reading(item, issues)
     output = signal_format.render(safe, issues, job['source_label'], job['posted_at'],
                                   delivery=True, source_text=text, image=image is not None)
@@ -275,6 +283,15 @@ async def process_standardized(pool, job, config, provider):
 
 
 async def process(pool, job, config, provider):
+    if (job.get('sender_trusted') and not job.get('image') and restricted_posts.restricted(job)
+            and restricted_posts.drop_reason(job.get('input_text'), False, False)):
+        # A trusted greeting/sticker does not require an AI request.
+        item = ai_analysis.clean({'kind': 'other'})
+        text = signal_format.render(item, [], job['source_label'], job['posted_at'], delivery=True)
+        await pool.execute("""UPDATE ai_jobs SET status='approved',method='rule_parser',output_kind='analysis',
+            extraction=$2::jsonb,output_text=$3,processing_completed_at=now(),updated_at=now()
+            WHERE id=$1 AND status='processing'""", job['id'], json.dumps(item), text)
+        return 'approved'
     if job.get('standardized_output', False):
         return await process_standardized(pool, job, config, provider)
     if job['origin'] == 'restricted_source':
@@ -299,7 +316,7 @@ async def process(pool, job, config, provider):
 async def claim(pool, statuses_from, status_to):
     return await pool.fetchrow(f"""UPDATE ai_jobs SET status=$2,processing_completed_at=CASE WHEN $2='processing' THEN NULL ELSE processing_completed_at END,processing_started_at=CASE WHEN $2='processing' THEN now() ELSE processing_started_at END,attempts=attempts+{1 if status_to == 'processing' else 0},updated_at=now()
         WHERE id=(SELECT id FROM ai_jobs WHERE status=$1 AND ($1<>'needs_review' OR standardized_output) AND next_attempt_at<=now() AND (NOT standardized_output OR $2<>'processing' OR original_status IN ('pending','sending','delivered'))
-            AND (NOT standardized_output OR $2<>'sending' OR original_status='delivered') ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
+            AND (NOT standardized_output OR $2<>'sending' OR original_status='delivered' OR origin='restricted_source' OR source_id IS NOT NULL) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING *""", statuses_from, status_to)
 
 
@@ -314,18 +331,24 @@ async def process_next(pool, config, provider_factory=None):
     if not job:
         return False
     # Default: the saved AI connections (primary, then fallbacks). Tests pass their own factory.
+    if job.get('source_id') and not await pool.fetchval('''SELECT EXISTS(SELECT FROM sources
+            WHERE id=$1 AND copying_restricted AND ai_analysis AND archived_at IS NULL)''', job['source_id']):
+        await pool.execute("UPDATE ai_jobs SET status='rejected',last_error='Source no longer eligible' WHERE id=$1",
+                           job['id'])
+        return True
     if provider_factory is None:
-        provider = (None if job.get('standardized_output') and not job.get('standardized_free_only', True) and not job.get('standardized_connection_id')
-            else ai_connections.GatewayProvider(pool,
-                free_only=bool(job.get('standardized_output') and job.get('standardized_free_only', True)),
-                connection_id=job.get('standardized_connection_id') if job.get('standardized_output') else None))
+        provider = restricted_posts.FreeRouter(pool, connection_id=job.get('standardized_connection_id'))
     else:
         provider = provider_factory(config)
     try:
         from signalflex.ai_examples import select_examples, use_examples
         pairs = await select_examples(pool, job.get('source_id')) if isinstance(provider, ai_connections.GatewayProvider) else ()
-        with use_examples(pairs):
-            await process(pool, job, config, provider)
+        token = ai_connections.current_job.set(job['id'])
+        try:
+            with use_examples(pairs):
+                await process(pool, job, config, provider)
+        finally:
+            ai_connections.current_job.reset(token)
         info = getattr(provider, 'last_info', None)
         if info:  # record which connection and model actually answered
             await pool.execute('UPDATE ai_jobs SET model=$2 WHERE id=$1 AND model IS NOT NULL', job['id'],
@@ -381,6 +404,9 @@ async def destination(pool):
             return None
     except ValueError:
         return None
+    # Fail closed even if a stale extra route points at the same chat as Main.
+    if await pool.fetchval('SELECT EXISTS(SELECT FROM destination_routes WHERE peer_id=$1)', peer):
+        return None
     return bot, peer, thread
 
 
@@ -400,17 +426,19 @@ async def send_job(job, bot, peer, thread, sender_factory=None, config=None, poo
     from signalflex.bot_delivery import BotSender
     sender = (sender_factory or (lambda b: BotSender(b['token'], int(b['id']))))(bot)
     await sender.verify()
+    if restricted_posts.restricted(job):
+        text = job['output_text'] or ''
+        if not text.strip() or restricted_posts.reproduces_input(job, text):
+            from signalflex.delivery import PermanentFailure
+            raise PermanentFailure('A distinct analysis is required')
+        if job.get('revision', 1) > 1:
+            text = 'Edited\n' + text
+        return await send_text_parts(sender, peer, thread, text)
     if job.get('standardized_output', False):
         from signalflex.ai_standardized import send_analysis
         return await send_analysis(job, sender, peer, thread, pool=pool)
     text = job['output_text'] or ''
-    if job['origin'] == 'restricted_source' and job['input_text']:
-        text = text + '\n\nOriginal text / caption\n' + job['input_text']
     kind = job['output_kind']
-    if (job['origin'] == 'restricted_source' and kind in ('analysis', 'analysis_chart')
-            and job['image'] is not None
-            and (config or DEFAULTS)['analysis_attach_own_image']):
-        kind = 'analysis_image'
     if kind == 'analysis_image' and job['image'] is None:
         from signalflex.delivery import PermanentFailure
         raise PermanentFailure('Original image expired; not replaced with a generated chart')
@@ -427,7 +455,7 @@ async def send_job(job, bot, peer, thread, sender_factory=None, config=None, poo
         data, suffix = job['image'], {'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp'}[job['image_mime']]
     else:
         data, suffix = render_levels_chart(extraction_of(job)), '.png'
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(prefix='signalflex-') as folder:
         path = Path(folder) / ('signal' + suffix)
         path.write_bytes(data)
         fits_caption = len(text.encode('utf-16-le')) // 2 <= CAPTION_LIMIT
@@ -477,6 +505,11 @@ async def deliver_next(pool, sender_factory=None):
     job = await claim(pool, 'approved', 'sending')
     if not job:
         return False
+    if job.get('source_id') and not await pool.fetchval('''SELECT EXISTS(SELECT FROM sources
+            WHERE id=$1 AND copying_restricted AND ai_analysis AND archived_at IS NULL)''', job['source_id']):
+        await pool.execute("UPDATE ai_jobs SET status='rejected',last_error='Source no longer eligible' WHERE id=$1",
+                           job['id'])
+        return True
     if job['origin'] == 'restricted_source' and job['reviewed_at'] is None and not job.get('standardized_output', False):  # the owner may resend an old one on purpose
         limit = (await ai_settings(pool))['analysis_max_age_minutes']
         if ai_analysis.is_stale(job['posted_at'], limit and limit * 2):
@@ -485,7 +518,8 @@ async def deliver_next(pool, sender_factory=None):
             return True
     bot, peer, thread = target
     try:
-        ids = await send_job(job, bot, peer, thread, sender_factory, await ai_settings(pool), pool=pool)
+        with restricted_posts.measure('send'):
+            ids = await send_job(job, bot, peer, thread, sender_factory, await ai_settings(pool), pool=pool)
     except RetryBeforeSend as error:
         # Raised only before Telegram accepted anything, so a later retry cannot duplicate.
         await pool.execute("""UPDATE ai_jobs SET status='approved',last_error=$2,updated_at=now(),
@@ -507,6 +541,13 @@ async def deliver_next(pool, sender_factory=None):
         return True
     await pool.execute("""UPDATE ai_jobs SET status='delivered',delivered_at=now(),destination_peer_id=$2,destination_thread_id=$3,
         destination_message_ids=$4::bigint[],last_error=NULL,updated_at=now() WHERE id=$1""", job['id'], peer, thread, ids)
+    # The committed delivery receipt is authoritative. Ledger recovery must
+    # never cause another Telegram attempt if this secondary step fails.
+    try:
+        from signalflex.signal_ledger import record_receipt
+        await record_receipt(pool, 'ai', job['id'])
+    except Exception as error:
+        log.warning('AI ledger pending recovery: %s', type(error).__name__)
     return True
 
 
@@ -528,19 +569,9 @@ async def recover(pool):
         await raise_alert(pool, 'ai_delivery_uncertain', job_id=stuck[0]['id'])
 
 
-async def prune(pool, days=RETENTION_DAYS):
-    result = await pool.execute("""DELETE FROM ai_jobs WHERE created_at<now()-make_interval(days => $1)
-        AND status IN ('delivered','rejected','failed')""", days)
-    await pool.execute("DELETE FROM ai_usage WHERE day<current_date-$1::integer", days)
-    # Images never pile up: a finished job's image is erased after IMAGE_KEEP_HOURS.
-    await pool.execute(f"""UPDATE ai_jobs SET image=NULL,image_mime=NULL,image_sha256=NULL
-        WHERE image IS NOT NULL AND status IN ('delivered','rejected','failed')
-        AND updated_at<now()-interval '{IMAGE_KEEP_HOURS} hours'""")
-    # Restricted-source inputs (the provider's text and image) are kept only 24 hours.
-    await pool.execute("""UPDATE ai_jobs SET input_text=NULL,image=NULL,image_mime=NULL,image_sha256=NULL
-        WHERE origin='restricted_source' AND updated_at<now()-interval '24 hours'
-        AND status NOT IN ('queued','processing') AND (input_text IS NOT NULL OR image IS NOT NULL)""")
-    return int(result.split()[-1])
+async def prune(pool):
+    # Compatibility entry point. The central server cleanup owns retention.
+    return 0
 
 
 async def step(pool, provider_factory=None, sender_factory=None, *, delivery=True):
@@ -590,8 +621,6 @@ async def _run_owned_ai_worker(pool, wake, *, idle_seconds, ownership_check=None
 async def _run_owned_ai_processing(pool, wake, *, idle_seconds, ownership_check=None):
     # Recovery must finish successfully while this process holds ownership. A
     # standby must never reset another worker's processing/sending job.
-    next_prune = 0
-    loop = asyncio.get_running_loop()
     while True:
         # Consume the old hint before checking the queue. A commit during step
         # must survive until wait(), otherwise it can add the full idle delay.
@@ -601,10 +630,6 @@ async def _run_owned_ai_processing(pool, wake, *, idle_seconds, ownership_check=
             if ownership_check is not None:
                 await ownership_check()
             worked = await step(pool, delivery=False)
-            if loop.time() >= next_prune:
-                await prune(pool)
-                await ai_connections.prune(pool)
-                next_prune = loop.time() + 3600
         except asyncio.CancelledError:
             raise
         except Exception as error:  # never propagate into the regular bot runtime

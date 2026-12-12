@@ -166,6 +166,43 @@ class BotSender:
             for entry in (files or {}).values(): entry[1].seek(0)
             return await self.request(method,plain,*([files] if files else []),sending=True)
 
+    async def send_poll(self, destination, media, *, reply_to=None, message_thread_id=None):
+        """Copy a native poll. Never transfer votes, voters, or guess quiz keys."""
+        from signalflex.delivery import IncompleteFailure
+        poll = media.poll
+        if (getattr(media, 'attached_media', None) or any(a.media for a in poll.answers)
+                or poll.subscribers_only or poll.countries_iso2):
+            raise IncompleteFailure('This poll contains unsupported media or voting restrictions')
+        payload = {
+            'chat_id': destination, 'question': poll.question.text,
+            'question_entities': bot_entities(poll.question.entities),
+            'options': [{'text': a.text.text, 'text_entities': bot_entities(a.text.entities)} for a in poll.answers],
+            'is_anonymous': not poll.public_voters, 'type': 'quiz' if poll.quiz else 'regular',
+            'is_closed': bool(poll.closed), 'allows_multiple_answers': bool(poll.multiple_choice),
+            'allows_revoting': not poll.revoting_disabled, 'shuffle_options': bool(poll.shuffle_answers),
+            'allow_adding_options': bool(poll.open_answers), 'hide_results_until_closes': bool(poll.hide_results_until_close),
+        }
+        if poll.quiz:
+            correct = {r.option for r in media.results.results or [] if r.correct}
+            keys = [i for i, a in enumerate(poll.answers) if a.option in correct]
+            if not keys or len(keys) != len(correct) or getattr(media.results, 'solution_media', None):
+                raise IncompleteFailure('Quiz answer key or explanation unavailable for faithful copy')
+            payload['correct_option_ids'] = keys
+            if media.results.solution:
+                payload.update(explanation=media.results.solution,
+                               explanation_entities=bot_entities(media.results.solution_entities or []))
+        if poll.close_date and not poll.closed:
+            closes = int(poll.close_date.timestamp())
+            if closes < time.time() + 5:
+                payload['is_closed'] = True
+            else:
+                payload['close_date'] = closes
+        if message_thread_id is not None:
+            payload['message_thread_id'] = message_thread_id
+        if reply_to is not None:
+            payload['reply_parameters'] = {'message_id': reply_to, 'allow_sending_without_reply': True}
+        return self.receipt(await self.send('sendPoll', payload))
+
     async def send_sticker(self,destination,path,*,reply_to=None,message_thread_id=None,allow_missing_reply=False,**kwargs):
         payload={'chat_id':str(destination),'sticker':'attach://file0'}
         if message_thread_id is not None:payload['message_thread_id']=message_thread_id

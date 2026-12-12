@@ -7,7 +7,7 @@ const kinds=[
  ['activity','Activity log','Recent activity and System audit entries.'],
  ['messages','Message history','Finished messages older than 24 hours, with their delivery and edit records. The last 24 hours and anything still sending or uncertain stay, so nothing is ever sent twice.'],
  ['ai','AI review history','Delivered, rejected and failed AI inputs. Inputs waiting for review stay.'],
- ['ai_costs','AI call and cost log','Token use and cost per AI call. Totals start again from zero.'],
+ ['ai_costs','AI call and cost log','Clears call diagnostics. Token and cost totals remain available.'],
  ['alerts','Resolved alerts','Open alerts stay.'],
  ['recovery','Recovery history','Finished recovery scan records. Checkpoints stay.'],
  ['ai_inputs','AI stored inputs and images','Saved text and images of finished AI jobs. Signal results stay, but these jobs can no longer be replayed.'],

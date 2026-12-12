@@ -9,7 +9,7 @@ BDT = timezone(timedelta(hours=6))
 CLASSIFICATIONS = (
     'NEW BUY SIGNAL', 'NEW SELL SIGNAL', 'SIGNAL UPDATE', 'STOP LOSS UPDATE',
     'TAKE PROFIT UPDATE', 'BREAK EVEN UPDATE', 'SIGNAL CANCELLED', 'TRADE CLOSED',
-    'GENERAL MESSAGE', 'UNVERIFIED SIGNAL',
+    'GENERAL MESSAGE', 'UNVERIFIED SIGNAL', 'MARKET NEWS',
 )
 UPDATE_CLASSES = frozenset(CLASSIFICATIONS[2:8])
 DIVIDER = '━━━━━━━━━━━━━━━━━━'
@@ -33,8 +33,13 @@ def update_facts(text):
 def classification(item, *, source_text=None):
     """Preserve explicit update/general intent instead of inferring a new trade."""
     proposed, kind = item.get('classification'), item.get('kind')
+    if kind == 'news':
+        return 'MARKET NEWS'
     text = ' '.join((source_text or '').upper().split())
-    if re.search(r'\b(?:WAITING(?: FOR CONFIRMATION)?|REJECTION NEEDED|CANDLE IS TOO BIG FOR MAKING ENTRY)\b', text):
+    has_setup = (kind == 'signal' and item.get('direction') in ('BUY', 'SELL')
+                 and (item.get('entry_prices') or (item.get('entry_zone_low') and item.get('entry_zone_high')))
+                 and (item.get('stop_loss') or item.get('take_profits')))
+    if not has_setup and re.search(r'\b(?:WAITING(?: FOR CONFIRMATION)?|REJECTION NEEDED|CANDLE IS TOO BIG FOR MAKING ENTRY)\b', text):
         return 'GENERAL MESSAGE'
     # Result/update wording takes precedence over a model accidentally calling it new.
     patterns = (
@@ -60,7 +65,7 @@ def classification(item, *, source_text=None):
         return proposed
     if kind == 'update':
         return 'SIGNAL UPDATE'
-    if proposed == 'GENERAL MESSAGE':
+    if proposed == 'GENERAL MESSAGE' and not has_setup:
         return proposed
     direction = item.get('direction')
     if kind == 'signal' and direction in ('BUY', 'SELL'):
@@ -85,7 +90,8 @@ def level_issues(item):
         return []
     low, high = number(item.get('entry_zone_low')), number(item.get('entry_zone_high'))
     entry = number(item.get('entry_price'))
-    bounds = [v for v in (low, high) if v is not None] or ([entry] if entry is not None else [])
+    entries = [number(v) for v in item.get('entry_prices') or []]
+    bounds = [v for v in (low, high, entry, *entries) if v is not None]
     stop = number(item.get('stop_loss'))
     targets = [number(v) for v in item.get('take_profits') or []]
     issues = []
@@ -133,6 +139,24 @@ def risk_reward(item, issues=()):
         return '; '.join(parts) + f' ({basis})'
 
 
+def numbered(values, positions):
+    # A missing price must not shift the source's later labels.
+    if (not isinstance(positions, list) or len(positions) != len(values)
+            or not all(type(i) is int and i > 0 for i in positions)):
+        return enumerate(values, 1)
+    return zip(positions, values)
+
+
+def entry_lines(item):
+    entries = item.get('entry_prices') or []
+    if entries:
+        return [f'📍 Entry {i}: {price}' for i, price in numbered(entries, item.get('entry_numbers'))]
+    if item.get('entry_price'):
+        i, price = next(numbered([item['entry_price']], item.get('entry_numbers')))
+        return [f'📍 Entry {i}: {price}' if i != 1 else f'📍 Entry: {price}']
+    return []
+
+
 def render(item, issues, source, posted_at, *, delivery=False, source_text=None, image=False):
     """Compact Telegram post for delivery. Preserve the original verbose review API."""
     if delivery:
@@ -170,7 +194,7 @@ def render(item, issues, source, posted_at, *, delivery=False, source_text=None,
             lines.append('Entry reference: ' + field('entry_price'))
         if item.get('stop_loss') is not None:
             lines.append('🛑 Stop Loss: ' + field('stop_loss'))
-        for index, target in enumerate(item.get('take_profits') or [], 1):
+        for index, target in numbered(item.get('take_profits') or [], item.get('take_profit_numbers')):
             lines.append(f'🎯 TP{index}: {target}' + (' (UNVERIFIED)' if 'take_profits' in unclear else ''))
         if not analysis:
             lines.append('Update received. See the original message for details.')
@@ -183,10 +207,11 @@ def render(item, issues, source, posted_at, *, delivery=False, source_text=None,
             entry = field('entry_zone_low') + ' – ' + field('entry_zone_high')
         else:
             entry = field('entry_price')
-        lines.extend([f'📍 Entry: {entry}', '', f'🛑 Stop Loss: {field("stop_loss")}', ''])
+        lines.extend(entry_lines(item) if item.get('entry_prices') else [f'📍 Entry: {entry}'])
+        lines.extend(['', f'🛑 Stop Loss: {field("stop_loss")}', ''])
         targets = item.get('take_profits') or []
         lines.extend([f'🎯 TP{i}: {target}' + (' (UNVERIFIED)' if 'take_profits' in unclear else '')
-            for i, target in enumerate(targets, 1)] or ['🎯 Take Profit: ' + ('UNVERIFIED' if 'take_profits' in unclear else 'NOT PROVIDED')])
+            for i, target in numbered(targets, item.get('take_profit_numbers'))] or ['🎯 Take Profit: ' + ('UNVERIFIED' if 'take_profits' in unclear else 'NOT PROVIDED')])
         lines.extend(['', '📊 Risk Reward: ' + risk_reward(item, checks)])
     if item.get('timeframe'):
         lines.append('Timeframe: ' + field('timeframe'))

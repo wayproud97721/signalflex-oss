@@ -31,7 +31,7 @@ def test_first_line_gives_direction_symbol_market_and_timeframe_then_limits():
     assert lines == ['🟢 XAUUSD | BUY LIMIT SIGNAL', '',
         '⏱ Timeframe: 1H', '📍 Entry Zone: 2648 – 2650', '🛑 Stop Loss: 2640', '',
         '🎯 TP1: 2660 | RR 1:1.22', '🎯 TP2: 2670 | RR 1:2.33', '',
-        '━━━━━━━━━━━━━━━━━━', '📡 From Source: Sample channel', '📅 Posted: 26 Nov 2026', '🕒 Time: 10:05:00 AM (BDT)']
+        '📍 Demand zone: 2645 – 2650', '📍 Resistance: 2680', '📡 Sample channel · 26 Nov, 10:05 AM']
     # No AI labels, analysis paragraph or confidence wording in the post.
     assert 'AI' not in text and 'Price is pulling back' not in text and 'CONFIDENCE' not in text
     # The provider's own wording is never posted, only the AI's analysis.
@@ -142,7 +142,7 @@ def test_restricted_source_post_becomes_an_analysis_in_the_private_group(monkeyp
             # First round starts at the newest post: no history flood.
             assert await ai_analysis.poll_once(pool, clients) == 0
             assert await pool.fetchval('SELECT count(*) FROM ai_jobs WHERE source_id=$1', source) == 0
-            client.messages += [post(peer, 11, 'XAUUSD BUY LIMIT 2650-2648 SL 2640 TP 2660 TP 2670', photo=True),
+            client.messages += [post(peer, 11, READING['visible_text'], photo=True),
                 post(peer, 12, 'Good morning traders')]
             woke = []
             assert await ai_analysis.poll_once(pool, clients, lambda: woke.append(1)) == 2 and woke
@@ -152,9 +152,9 @@ def test_restricted_source_post_becomes_an_analysis_in_the_private_group(monkeyp
             assert await ai_engine.step(pool, provider_factory=lambda c: provider)
             assert await ai_engine.step(pool, provider_factory=lambda c: provider)
             jobs = await pool.fetch('SELECT * FROM ai_jobs WHERE source_id=$1 ORDER BY telegram_message_id', source)
-            assert [j['status'] for j in jobs] == ['approved', 'rejected'] and provider.calls == 3
-            # Stored source image accompanies the analysis regardless of channel ownership.
-            assert jobs[0]['method'] == 'ai_analysis' and jobs[0]['output_kind'] == 'analysis_image'
+            assert [j['status'] for j in jobs] == ['approved', 'approved'] and provider.calls == 2
+            # Original restricted text and media are never sent. A broadcast greeting gets a short notice.
+            assert jobs[0]['method'] == 'ai_analysis' and jobs[0]['output_kind'] == 'analysis'
             assert not jobs[0]['own_channel']
 
             from signalflex.secrets import encrypt
@@ -164,38 +164,40 @@ def test_restricted_source_post_becomes_an_analysis_in_the_private_group(monkeyp
             await pool.execute('UPDATE ai_jobs SET next_attempt_at=now() WHERE source_id=$1', source)
             sender = FakeSender()
             assert await ai_engine.deliver_next(pool, lambda b: sender)
-            assert len(sender.sent) == 1 and sender.sent[0][0] == 'photo'
-            assert sender.sent[0][3] == b'\xff\xd8\xff1'  # stored JPEG, not a generated chart
+            assert len(sender.sent) == 1 and sender.sent[0][0] == 'text'
+            assert all(j['input_text'] not in sender.sent[0][2] for j in jobs)
             text = sender.sent[0][2]
-            assert text.startswith('🟢 XAUUSD | BUY LIMIT SIGNAL') and '📡 From Source: Sample channel' in text and 'TP2: 2670' in text and '(BDT)' in text
+            assert text.startswith('🟢 XAUUSD | BUY LIMIT SIGNAL') and '📡 Sample channel · ' in text and 'TP2: 2670' in text
+            assert await ai_engine.deliver_next(pool, lambda b: sender)
+            assert 'সাধারণ বার্তা' in sender.sent[-1][2] and 'Good morning' not in sender.sent[-1][2]
             assert not await ai_engine.deliver_next(pool, lambda b: sender)
             # The owner can post a delivered analysis again in the current format, even when it is old.
             await pool.execute("UPDATE ai_jobs SET posted_at=now()-interval '5 hours' WHERE id=$1", jobs[0]['id'])
             assert (await ai_api.resend(jobs[0]['id'], request))['status'] == 'approved'
             assert await ai_engine.deliver_next(pool, lambda b: sender)
-            assert sender.sent[-1][0] == 'photo' and sender.sent[-1][2].startswith('🟢 XAUUSD | BUY LIMIT SIGNAL')
+            assert sender.sent[-1][0] == 'text' and sender.sent[-1][2].startswith('🟢 XAUUSD | BUY LIMIT SIGNAL')
 
-            # The owner's own channel: the original image goes with the analysis.
+            # Even the collector's own restricted channel sends the analysis alone.
             client.creator = True
-            client.messages.append(post(peer, 20, 'XAUUSD BUY LIMIT 2650-2648 SL 2640 TP 2660 TP 2670', photo=True))
+            client.messages.append(post(peer, 20, READING['visible_text'], photo=True))
             assert await ai_analysis.poll_once(pool, clients) == 1
             assert await pool.fetchval('SELECT ai_own_channel FROM sources WHERE id=$1', source)
             assert await ai_engine.step(pool, provider_factory=lambda c: FakeProvider([READING, READING]))
             own = await pool.fetchrow('SELECT * FROM ai_jobs WHERE source_id=$1 AND telegram_message_id=20', source)
-            assert own['own_channel'] and own['output_kind'] == 'analysis_image' and own['status'] == 'approved'
+            assert own['own_channel'] and own['output_kind'] == 'analysis' and own['status'] == 'approved'
             assert await ai_engine.deliver_next(pool, lambda b: sender)
-            assert sender.sent[-1][0] == 'photo' and sender.sent[-1][3] == b'\xff\xd8\xff2'
+            assert sender.sent[-1][0] == 'text' and sender.sent[-1][2].startswith('🟢 XAUUSD')
             client.creator = False
-            # Images never pile up: a finished job's image is erased after a few hours; text stays for 24 h.
+            # Legacy per-worker pruning must not circumvent the central cleanup dry run.
             await pool.execute("UPDATE ai_jobs SET updated_at=now()-interval '7 hours' WHERE id=$1", own['id'])
             await ai_engine.prune(pool)
             kept = await pool.fetchrow('SELECT image, input_text FROM ai_jobs WHERE id=$1', own['id'])
-            assert kept['image'] is None and kept['input_text']
+            assert kept['image'] and kept['input_text']
 
-            # Raw input is erased after 24 hours; a stale post is never sent.
+            # The legacy worker cannot delete data, and a stale post is never sent.
             await pool.execute("UPDATE ai_jobs SET updated_at=now()-interval '25 hours' WHERE source_id=$1", source)
             await ai_engine.prune(pool)
-            assert await pool.fetchval('SELECT count(*) FROM ai_jobs WHERE source_id=$1 AND (image IS NOT NULL OR input_text IS NOT NULL)', source) == 0
+            assert await pool.fetchval('SELECT count(*) FROM ai_jobs WHERE source_id=$1 AND (image IS NOT NULL OR input_text IS NOT NULL)', source) == 3
             client.messages.append(post(peer, 21, 'XAUUSD SELL 2700 SL 2710'))
             assert await ai_analysis.poll_once(pool, clients) == 1
             await pool.execute("UPDATE ai_jobs SET posted_at=now()-interval '2 hours' WHERE telegram_message_id=21 AND source_id=$1", source)
@@ -228,7 +230,7 @@ def test_missing_values_are_not_doubts_and_trade_updates_are_labelled():
     # Only take_profits was filled in and doubted; missing fields do not count.
     assert issues == ['Unclear: take_profits.']
     text = ai_analysis.compose(item, issues, 'Gold Signals VIP', None)
-    assert text.startswith('🔔 XAUUSD | TRADE UPDATE\n') and '📡 From Source: Gold Signals VIP' in text and 'RR' not in text
+    assert text.startswith('🔔 XAUUSD | TRADE UPDATE\n') and '📡 Gold Signals VIP' in text and 'RR' not in text
 
 
 def test_large_images_are_shrunk_for_the_ai_only():
@@ -286,7 +288,7 @@ def test_owner_admin_of_group_counts_as_own_channel():
 def test_signal_fields_explicit_and_source_precedes_time(direction):
     item = {'kind': 'signal', 'direction': direction, 'symbol': 'XAUUSD'}
     text = ai_analysis.compose(item, [], 'Sample source', None)
-    assert text.endswith('📡 From Source: Sample source')
+    assert text.endswith('📡 Sample source')
     # Missing values are left out, never padded with placeholder lines.
     assert 'Not Provided' not in text and 'Timeframe' not in text and 'Stop Loss' not in text
     assert text.startswith(('🟢 XAUUSD | BUY SIGNAL' if direction == 'BUY' else '🔴 XAUUSD | SELL SIGNAL') if direction else '⚪ XAUUSD | SIGNAL')
@@ -350,11 +352,7 @@ def test_risk_reward_and_tp_numbering_follow_the_post():
 🎯 TP1: 2656.00 | RR 1:1
 🎯 TP2: 2661.00 | RR 1:2
 🎯 TP3: 2666.00 | RR 1:3
-
-━━━━━━━━━━━━━━━━━━
-📡 From Source: Gold Signals VIP
-📅 Posted: 27 Nov 2026
-🕒 Time: 01:30:00 AM (BDT)"""
+📡 Gold Signals VIP · 27 Nov, 1:30 AM"""
     sell = {**base, 'direction': 'SELL', 'timeframe': 'H4', 'entry_zone_low': None, 'entry_zone_high': None,
         'entry_price': '2671.00', 'stop_loss': '2675.00', 'take_profits': ['2665.00']}
     text = ai_analysis.compose(sell, [], 'Gold Signals VIP', posted)
@@ -373,9 +371,9 @@ def test_chart_read_values_get_one_footnote_and_chatter_is_recognised():
         'entry_price': '2650', 'stop_loss': '2640', 'take_profits': ['2670']}
     text = ai_analysis.compose(item, ['Image-only prices rely on AI reading; verify them against the original image.'],
         'X', None, source_text='Gold buy now', image=True)
-    assert text.endswith('বিশেষ দ্রষ্টব্য: কিছু তথ্য চার্ট দেখে AI analysis করে লেখা।') and 'Check' not in text
-    assert 'বিশেষ' not in ai_analysis.compose(item, [], 'X', None, source_text='XAUUSD BUY 2650 SL 2640 TP 2670 M15', image=True)
-    assert 'বিশেষ' not in ai_analysis.compose(item, [], 'X', None, source_text='Gold buy now', image=False)
+    assert text.endswith('🔎 চার্ট থেকে পড়া\n📡 X') and 'Check' not in text
+    assert 'চার্ট থেকে পড়া' not in ai_analysis.compose(item, [], 'X', None, source_text='XAUUSD BUY 2650 SL 2640 TP 2670 M15', image=True)
+    assert 'চার্ট থেকে পড়া' not in ai_analysis.compose(item, [], 'X', None, source_text='Gold buy now', image=False)
     for chatter in ('Good morning traders ☀️', 'Join our VIP group now!', 'How are you all?', ''):
         assert not is_signal_related(chatter, None)
     assert not is_signal_related('', '{"kind":"document","id":"1"}')  # lone sticker/file

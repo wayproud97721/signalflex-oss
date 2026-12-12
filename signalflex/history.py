@@ -55,7 +55,7 @@ async def history_summary(request: Request):
         (SELECT count(*) FROM ai_jobs WHERE status = ANY($1::text[]) AND (image IS NOT NULL OR input_text IS NOT NULL)) AS ai_inputs,
         (SELECT count(*) FROM ai_connection_events) AS ai_events""",
         list(AI_FINISHED), MESSAGE_FLOOR_DAYS)
-    temp = await asyncio.to_thread(retention.temp_files, 1 / 6)
+    temp = await asyncio.to_thread(retention.temp_files, (await retention.policy(request.app.state.pool)).age_hours)
     return {**dict(row), 'temp_files': temp['count'], 'storage': await storage(request.app.state.pool, temp)}
 
 
@@ -64,17 +64,70 @@ async def storage(pool, temp):
         FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
         WHERE c.relkind='r' AND n.nspname=current_schema() ORDER BY 2 DESC LIMIT 8""")
     status = await pool.fetchval("SELECT value FROM app_settings WHERE key='cleanup_status'")
+    group = await pool.fetchval("SELECT value FROM app_settings WHERE key='group_cleanup_status'")
     return {'database_bytes': await pool.fetchval('SELECT pg_database_size(current_database())'),
         'tables': [dict(r) for r in tables], 'temp_bytes': temp['bytes'],
         'last_cleanup': json.loads(status) if status else None,
-        'policy': {'message_days': retention.MESSAGE_DAYS, 'log_days': retention.LOG_DAYS,
-            'ai_days': 90, 'ai_image_hours': 6, 'temp_hours': retention.TEMP_MAX_AGE_HOURS,
-            'interval_hours': retention.INTERVAL_SECONDS // 3600}}
+        'last_group_cleanup': json.loads(group) if group else None,
+        'policy': (await retention.policy(pool)).model_dump()}
+
+
+class CleanupChoice(retention.CleanupPolicy):
+    confirm_server: bool = False
+    confirm_main: bool = False
+
+    def confirmed_policy(self):
+        if not self.server_dry_run and not self.confirm_server:
+            raise HTTPException(409, 'Confirm scheduled server cleanup separately.')
+        if not self.group_dry_run and (not self.confirm_main or not self.group_enabled):
+            raise HTTPException(409, 'Confirm scheduled Main cleanup separately.')
+        return retention.CleanupPolicy(**self.model_dump(exclude={'confirm_server', 'confirm_main'}))
+
+
+@router.put('/history/cleanup-policy')
+async def update_cleanup_policy(body: CleanupChoice, request: Request):
+    require_owner(request)
+    rules = body.confirmed_policy()
+    pool = request.app.state.pool
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute('SELECT pg_advisory_xact_lock($1)', retention.CLEANUP_LOCK)
+        activate = not rules.server_dry_run or not rules.group_dry_run
+        if activate and await conn.fetchval(
+                "SELECT value FROM app_settings WHERE key='external_effects_suspended'") == 'true':
+            raise HTTPException(409, 'Cleanup cannot be activated on a suspended installation.')
+        binding = None
+        if not rules.group_dry_run:
+            from signalflex.ai_engine import destination
+            current = await destination(conn)
+            if not current or await conn.fetchval(
+                    "SELECT EXISTS(SELECT 1 FROM destination_routes WHERE peer_id=$1)", current[1]):
+                raise HTTPException(409, 'Verify Main and the delivery bot first. Extra destinations are excluded.')
+            bot, peer, thread = current
+            binding = [bot['id'], peer, thread]
+        payload = rules.model_dump_json()
+        await conn.executemany('''INSERT INTO app_settings(key,value) VALUES($1,$2)
+            ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value''',
+            [('cleanup_policy', payload), ('group_cleanup_binding', json.dumps(binding))])
+        await conn.execute('''INSERT INTO app_settings(key,value)
+            SELECT 'cleanup_authorization_v1', CASE WHEN $1::boolean THEN current_database() || '/' ||
+              (SELECT oid::text FROM pg_database WHERE datname=current_database()) || '/' || $2::text
+              ELSE 'dry_run' END
+            ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value''', activate, payload)
+        await conn.execute("INSERT INTO audit_events(actor,action) VALUES('owner',$1)",
+            f'cleanup_policy:server_preview={rules.server_dry_run}:group_preview={rules.group_dry_run}:main={rules.group_enabled}')
+    return rules.model_dump()
+
+
+@router.post('/history/group-preview')
+async def preview_group_cleanup(request: Request):
+    require_owner(request)
+    from signalflex.chatter_cleanup import preview
+    return await preview(request.app.state.pool, getattr(request.app.state.runtime, 'clients', {}))
 
 
 @router.post('/history/cleanup-now')
 async def cleanup_now(request: Request):
-    """Run the automatic cleanup immediately (same rules as the scheduled run)."""
+    """Preview the scheduled eligibility rules without any deletion, even after activation."""
     require_owner(request)
     try:
         status = await retention.cleanup_all(request.app.state.pool, manual=True)

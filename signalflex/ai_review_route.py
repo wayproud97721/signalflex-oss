@@ -1,11 +1,12 @@
 """Bounded interpretation retries; uncertain readings never become trade facts."""
 import json
-from signalflex import ai_analysis, ai_connections
+from signalflex import ai_analysis, ai_connections, restricted_posts
 from signalflex.ai_provider import ProviderError
+from signalflex.ai_levels import resolve_levels
 
 IMAGE_READING_NOTE = 'Image-only prices rely on AI reading; verify them against the original image.'
 TRADE_FACTS = ('kind', 'symbol', 'direction', 'order_type', 'timeframe', 'entry_price',
-    'entry_zone_low', 'entry_zone_high', 'stop_loss', 'take_profits')
+    'entry_prices', 'entry_zone_low', 'entry_zone_high', 'stop_loss', 'take_profits')
 
 
 def entry_attempt_diagnostic(response, accepted):
@@ -52,11 +53,16 @@ def agreement_facts(item):
 def agreed_signal(first, second):
     """Keep only corroborated trade facts; do not publish disputed optional annotations."""
     result = dict(second)
+    wait = ai_analysis.waiting_instruction(first.get('visible_text'))
+    if wait and wait == ai_analysis.waiting_instruction(second.get('visible_text')):
+        result['_chart_wait'] = wait
     if result.get('kind') == 'signal':
         a, b = ai_analysis.comparable(first), ai_analysis.comparable(second)
-        for field in ('zones', 'key_levels'):
-            if a[field] != b[field]:
-                result[field] = []
+        # Keep only the matching optional marks, independent of their order.
+        result['zones'] = [z for z in second.get('zones') or []
+            if ai_analysis.comparable({'zones': [z]})['zones'][0] in a['zones']]
+        result['key_levels'] = [v for v in second.get('key_levels') or []
+            if ai_analysis.number(v) in a['key_levels']]
         for field in ('bias', 'market'):
             if a[field] != b[field]:
                 result[field] = None
@@ -73,6 +79,7 @@ def label_issues(item, text):
     supplied = numbers_in(text)
     issues = []
     fields = [('entry', item.get(k)) for k in ('entry_price', 'entry_zone_low', 'entry_zone_high')]
+    fields += [('entry', v) for v in item.get('entry_prices') or []]
     fields += [('stop', item.get('stop_loss'))]
     fields += [('target', v) for v in item.get('take_profits') or []]
     for role, value in fields:
@@ -105,11 +112,24 @@ def route(rows):
     return plan
 
 
+def free_image_route(usable):
+    """Prefer another free family. Keep a bounded retry if it cannot read images."""
+    rows = [r for r in usable if restricted_posts.free_openrouter(r)
+            and r.get('supports_vision') is not False]
+    if not rows:
+        return []
+    first = rows[0]
+    family = first['model'].lower().split('/')[0]
+    second = next((r for r in rows[1:] if r['model'].lower().split('/')[0] != family),
+                  rows[1] if len(rows) > 1 else first)
+    return [first, second] + ([first] if second != first else [])
+
+
 def safe_reading(item, issues):
     """Do not leak disputed numeric fields into Telegram or machine-readable data."""
     if not issues:
         return item
-    if item.get('_verified_partial') is True:
+    if item.get('_verified_partial') is True or item.get('_verified_levels') is True:
         # This marker is created only by our independent field-level validator;
         # ai_analysis.clean never copies it from a provider response.
         return dict(item)
@@ -117,7 +137,7 @@ def safe_reading(item, issues):
     for key in ('direction', 'order_type', 'entry_price', 'entry_zone_low',
                 'entry_zone_high', 'stop_loss', 'bias'):
         result[key] = None
-    for key in ('take_profits', 'zones', 'key_levels', 'support_levels', 'resistance_levels'):
+    for key in ('entry_prices', 'entry_numbers', 'take_profit_numbers', 'take_profits', 'zones', 'key_levels', 'support_levels', 'resistance_levels'):
         result[key] = []
     result['analysis'] = ''
     result['risk'] = None
@@ -127,12 +147,16 @@ def safe_reading(item, issues):
 
 
 async def interpret(pool, provider, text, image, mime, original_image):
+    free = isinstance(provider, restricted_posts.FreeRouter)
+
     async def eligible():
+        if free:
+            return await provider.eligible()
         return await ai_connections.chain(pool, free_only=provider.free_only,
                                           connection_id=getattr(provider, 'connection_id', None))
 
-    _, configured = await eligible()
-    plan = route(configured)
+    usable, configured = await eligible()
+    plan = free_image_route(usable) if free and original_image is not None else route(configured)
     best, best_issues, best_info = None, None, None
     readings = []
     detail_used = False
@@ -150,10 +174,11 @@ async def interpret(pool, provider, text, image, mime, original_image):
         if index:
             prompt += '\nRe-read the original input independently. Do not guess obscured prices. Report missing or ambiguous values explicitly.'
         try:
-            raw, info = await ai_connections.attempt_once(pool, row, prompt,
-                ai_analysis.SCHEMA, image, mime, purpose='extraction',
-                fallback=index > 0, provider_factory=provider.provider_factory,
-                timeout=timeout)
+            with restricted_posts.measure('read' if not index else 'reread'):
+                raw, info = await ai_connections.attempt_once(pool, row, prompt,
+                    ai_analysis.SCHEMA, image, mime, purpose='extraction',
+                    fallback=index > 0, provider_factory=provider.provider_factory,
+                    timeout=timeout)
             item = ai_analysis.clean(raw, source_text=text)
             issues = ai_analysis.verify(item, source_text=text,
                 image=original_image is not None, standardized=True)
@@ -161,8 +186,28 @@ async def interpret(pool, provider, text, image, mime, original_image):
                 issues += label_issues(item, text)
         except (ProviderError, ValueError, TypeError):
             continue
-        # Repeating one provider is not an independent second opinion.
+        if original_image is None:
+            item, issues = resolve_levels(item, issues, text)
+            if item.get('_verified_levels'):
+                provider.last_info = info
+                return item, issues
+        # Repeated OCR is usable only with explicit literal labels.
         family = 'claude' if 'claude' in row['model'].lower() or row['provider'] == 'anthropic' else row['provider']
+        if free:
+            # Distinct model families may share the same OpenRouter gateway.
+            family = 'openrouter/' + row['model'].split('/')[0].lower()
+        if original_image is not None and readings:
+            pair = [*readings, (family, item, issues)]
+            resolved, doubts = resolve_levels(item, issues, text, pair)
+            if resolved is not item or doubts != issues:
+                resolved = dict(resolved)
+                resolved['verification_readings'] = json.loads(json.dumps([
+                    {'provider': name, 'facts': agreement_facts(peer), 'issues': reasons,
+                     'chart_labels': peer.get('chart_labels') or [],
+                     'uncertain_fields': peer.get('uncertain_fields') or []}
+                    for name, peer, reasons in pair], default=str))
+                provider.last_info = info
+                return resolved, doubts
         # A legible label can coexist with a model's generic uncertainty flag.
         # Resolve that flag with one blind, narrowly scoped image reread, not by
         # deleting it merely because two numerical outputs happen to match.
@@ -279,9 +324,14 @@ async def interpret(pool, provider, text, image, mime, original_image):
                     pass
         if best is None or len(issues) < len(best_issues):
             best, best_issues, best_info = item, issues, info
-        if not issues:
+        if free and original_image is not None and len(readings) >= 2:
+            break
+        if not issues and (original_image is None or len(readings) >= 2):
             break
     provider.last_info = best_info
+    if free and (best is None or (original_image is not None and len(readings) < 2)):
+        from signalflex.ai_provider import ProviderUnavailable
+        raise ProviderUnavailable('Free OpenRouter reading unavailable. Retry later.')
     if best is None:
         best = ai_analysis.clean({'kind': 'other', 'classification': 'UNVERIFIED SIGNAL'}, source_text=text)
         best_issues = ['AI interpretation unavailable; original content preserved.']
@@ -294,6 +344,11 @@ async def interpret(pool, provider, text, image, mime, original_image):
          'target_recheck': item.get('target_recheck'),
          'target_recheck_attempt': item.get('target_recheck_attempt')}
         for family, item, issues in readings], default=str))
+    if original_image is not None and not best_issues:
+        wait = ai_analysis.waiting_instruction(best.get('visible_text'))
+        if wait and len({family for family, item, doubts in readings if not doubts
+                         and ai_analysis.waiting_instruction(item.get('visible_text')) == wait}) > 1:
+            best['_chart_wait'] = wait
     if original_image is not None and best_issues:
         from signalflex.ai_partial_facts import corroborated_subset
         partial = corroborated_subset(readings, source_text=text)

@@ -2,6 +2,7 @@ import { Feedback, Skeleton } from "./Feedback.jsx";
 import React, { useEffect, useState } from "react";
 import { request, time } from "./api.js";
 import More from "./More.jsx";
+import CleanupSettings from "./CleanupSettings.jsx";
 import { PageAction } from "./WorkspaceKit.jsx";
 import ClearHistory from "./ClearHistory.jsx";
 
@@ -42,7 +43,7 @@ function Storage({ token }) {
   async function runNow() {
     if (
       !window.confirm(
-        "Run the automatic cleanup now? It deletes only what is past the retention limits below.",
+        "Count expired server records and files? Nothing will be deleted.",
       )
     )
       return;
@@ -51,11 +52,11 @@ function Storage({ token }) {
     N("");
     try {
       const r = await request(token, "history/cleanup-now", "POST");
-      const n = Object.values(r.removed || {}).reduce(
+      const n = Object.values(r.counts || {}).reduce(
         (a, b) => a + (+b || 0),
         0,
       );
-      N("Cleanup finished: " + n + " old records or files removed.");
+      N(n + " records or files eligible. Nothing removed.");
       V((x) => x + 1);
     } catch (e) {
       E(e.message);
@@ -110,32 +111,23 @@ function Storage({ token }) {
               <>
                 <strong>{time(new Date(last.at * 1000).toISOString())}</strong>{" "}
                 · {last.ok ? "OK" : "Failed (" + last.error + ")"}
-                {last.manual ? " · run by hand" : ""} · removed{" "}
-                {Object.entries(last.removed || {})
+                {last.manual ? " · run by hand" : ""} · {last.dry_run ? "dry run · eligible" : "removed"}{" "}
+                {Object.entries(last.counts || last.removed || {})
                   .map(([k, n]) => k.replaceAll("_", " ") + " " + n)
                   .join(", ") || "nothing"}
               </>
             ) : (
-              "not run yet (first run is 5 minutes after start, then every " +
+              "not run yet (first check is 30 seconds after start, then every " +
               p.interval_hours +
               " hours)"
             )}
           </p>
-          <details>
-            <summary>Retention limits</summary>
-            <p className="subtle">
-              {" "}
-              messages and deliveries {p.message_days} days · resolved alerts
-              and scan logs {p.log_days} days · AI history and cost log{" "}
-              {p.ai_days} days · AI images {p.ai_image_hours} hours after the
-              job ends · leftover temp files {p.temp_hours} hours. Runs every{" "}
-              {p.interval_hours} hours.
-            </p>
-          </details>
+          <CleanupSettings key={v} token={token} policy={p} group={st.last_group_cleanup}
+            onSaved={() => { N("Cleanup rules saved."); V((x) => x + 1); }} />
           <PageAction>
             <More label="Storage actions">
               <button disabled={busy} onClick={runNow}>
-                Run cleanup now
+                Preview server cleanup
               </button>
               <button disabled={busy} onClick={() => C(["messages"])}>
                 Clear bot data…

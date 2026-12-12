@@ -236,14 +236,16 @@ def test_definite_original_rejection_is_failed_not_unknown(monkeypatch, caplog):
     asyncio.run(scenario())
 
 
-def test_unclear_standardized_reading_is_sent_without_disputed_levels(monkeypatch):
+@pytest.mark.parametrize('source', ['UPDATE XAUUSD', 'XAUUSD BUY 1230 SL 1220 TP 1234'])
+def test_unclear_standardized_reading_keeps_only_supported_levels(monkeypatch, source):
     async def scenario():
         async with database(monkeypatch) as (pool, tag):
-            job_id = await create(pool, tag, text='UPDATE XAUUSD', image=None)
+            job_id = await create(pool, tag, text=source, image=None)
             await pool.execute("UPDATE ai_jobs SET status='processing',original_status='delivered' WHERE id=$1", job_id)
             job = dict(await pool.fetchrow('SELECT * FROM ai_jobs WHERE id=$1', job_id))
             monkeypatch.setattr(ai_engine, 'call', AsyncMock(return_value={
-                'kind': 'update', 'symbol': 'XAUUSD', 'stop_loss': '999',
+                'kind': 'update' if source.startswith('UPDATE') else 'signal',
+                'symbol': 'XAUUSD', 'stop_loss': '999',
                 'take_profits': ['1234'], 'uncertain_fields': ['stop_loss']}))
             config = {**ai_engine.DEFAULTS, 'auto_send_verified': False}
             assert await ai_engine.process_standardized(pool, job, config, object()) == 'approved'
@@ -251,9 +253,13 @@ def test_unclear_standardized_reading_is_sent_without_disputed_levels(monkeypatc
             assert saved['status'] == 'approved'
             # The random source fixture ID may itself contain these digits.
             # Check the signal body, not its unrelated source attribution.
-            body = saved['output_text'].split('📡 From Source:')[0]
-            assert '999' not in body and '1234' not in body
-            assert 'TRADE UPDATE' in saved['output_text'] and 'Check:' in saved['output_text']
+            body = saved['output_text'].split('📡 ')[0]
+            assert '999' not in body and body.count('Check:') == 1
+            if source.startswith('UPDATE'):
+                assert 'TRADE UPDATE' in body and '1234' not in body
+            else:
+                assert 'Entry: 1230' in body and 'Take Profit: 1234' in body
+                assert 'Stop Loss:' not in body
     asyncio.run(scenario())
 
 

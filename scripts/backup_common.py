@@ -18,7 +18,8 @@ TABLES = ('team_users','accounts','sources','recovery_runs','recovery_events','a
     'ai_connections','ai_calls','ai_connection_events')
 TABLES += ('pilotx_export_activation','pilotx_export_receipts',
     'pilotx_export_identities','pilotx_ai_export_receipts')
-TABLES += ('auth_sessions', 'direct_media_policies', 'ai_examples')
+TABLES += ('auth_sessions', 'direct_media_policies', 'ai_examples', 'signal_ledger', 'daily_summary_runs',
+           'stats_messages','stats_deliveries','stats_edit_jobs','stats_ai_jobs','stats_ai_calls','ai_source_drops')
 
 
 def backup_cipher():
@@ -60,7 +61,8 @@ TABLE_INTRODUCED.update(alert_notifications=3, app_settings=4, account_sessions=
     message_revisions=13, edit_jobs=13, recovery_runs=18, recovery_events=18, infra_samples=22,
     ai_jobs=26, ai_usage=26, ai_source_checkpoints=27,
     ai_connections=28, ai_calls=28, ai_connection_events=28, destination_routes=36,
-    auth_sessions=40, direct_media_policies=42, ai_examples=43)
+    auth_sessions=40, direct_media_policies=42, ai_examples=43, signal_ledger=46, daily_summary_runs=46,
+    stats_messages=47, stats_deliveries=47, stats_edit_jobs=47, stats_ai_jobs=47, stats_ai_calls=47, ai_source_drops=48)
 
 
 def manifest_tables(manifest):

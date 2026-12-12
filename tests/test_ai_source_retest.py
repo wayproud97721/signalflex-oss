@@ -40,9 +40,9 @@ def test_source_retest_is_fresh_idempotent_and_keeps_live_identity(monkeypatch):
                 assert row['status'] == 'queued' and row['root_job_id'] == row['id']
                 assert not await pool.fetchval('SELECT count(*) FROM ai_source_checkpoints WHERE source_id=$1', source_id)
                 bot = RecordingBot()
-                assert await ai_standardized.original_next(pool, lambda _: bot)
-                assert bot.calls[0][1].startswith('TEST —') and bot.calls[0][1].endswith('XAUUSD 1M')
-                assert bot.calls[1][1] == IMAGE
+                assert row['origin'] == 'restricted_source'
+                assert not await ai_standardized.original_next(pool, lambda _: bot)
+                assert not bot.calls
                 with pytest.raises(HTTPException) as error:
                     await retest.retest(request, source_id, 42, uuid4(), False)
                 assert error.value.status_code == 422

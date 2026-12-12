@@ -110,8 +110,8 @@ def test_ai_engine_has_no_path_from_collected_messages():
 
 async def add_connection(request, key='AQ.' + 'x' * 40):
     from signalflex import ai_connections_api
-    return await ai_connections_api.create_connection(ai_connections_api.ConnectionCreate(provider='gemini', name='Gemini test',
-        model='gemini-3.5-flash-lite', api_key=key), request)
+    return await ai_connections_api.create_connection(ai_connections_api.ConnectionCreate(provider='openrouter', name='OpenRouter test',
+        model='openrouter/free', api_key=key), request)
 
 
 class FakeProvider:
@@ -167,7 +167,8 @@ def test_ai_jobs_end_to_end_with_review_quota_pause_and_single_delivery(monkeypa
             assert connection['role'] == 'primary' and connection['key_masked'].endswith('xxxx') and 'AIza' not in json.dumps(connection)
             assert 'AIza' not in await pool.fetchval('SELECT secret FROM ai_connections WHERE id=$1', connection['id'])
             status = await ai_api.put_settings(ai_api.AISettingsInput(enabled=True), request)
-            assert status['enabled'] and status['connection_ready'] and status['connection']['name'] == 'Gemini test'
+            assert status['enabled'] and status['connection_ready'] and status['connection']['name'] == 'OpenRouter test'
+            assert status['free_connection_ready'] and status['available_connections'][0]['model'] == 'openrouter/free'
             with pytest.raises(HTTPException):
                 await ai_api.create_job(ai_api.JobInput(source_label='x', text='t', authorized=False), request)
 

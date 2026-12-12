@@ -28,6 +28,13 @@ class PermanentFailure(Exception):
 class IncompleteFailure(PermanentFailure):
     """Required media could not be delivered; never label it complete."""
 
+class MediaChanged(IncompleteFailure):
+    def __init__(self, revision, snapshot):
+        super().__init__('Source media changed after capture')
+        self.revision = revision
+        self.snapshot = snapshot
+
+
 @asynccontextmanager
 async def unguarded(job):
     yield
@@ -38,6 +45,11 @@ class DeliveryOutcomeUnknown(Exception):
         self.destination_message_ids = tuple(destination_message_ids)
 
 async def run_worker(store: DeliveryStore, transport, wake: asyncio.Event | None = None):
+    if getattr(store, 'parallel', False) is True:
+        async with asyncio.TaskGroup() as group:
+            for lane in store.lanes():
+                group.create_task(run_worker(lane, transport, wake))
+        return
     while True:
         flood_pause = 0
         if wake is not None:
@@ -79,6 +91,8 @@ async def run_worker(store: DeliveryStore, transport, wake: asyncio.Event | None
                         await store.retry_reason(job,max(1,exc.delay_seconds),reason)
                     else:
                         await store.retry(job, max(1, exc.delay_seconds))
+                except MediaChanged:
+                    raise
                 except IncompleteFailure as exc:
                     await store.incomplete(job,str(exc))
                 except PermanentFailure as exc:
@@ -93,6 +107,17 @@ async def run_worker(store: DeliveryStore, transport, wake: asyncio.Event | None
                     await store.uncertain(job)
                 else:
                     await store.delivered(job, destination_id)
+        except MediaChanged as exc:
+            # Revision writes take an exclusive lock. Drop our shared send
+            # lock before attempting a refresh, including simultaneous readers.
+            if hasattr(store, 'refresh_media'):
+                try:
+                    await store.refresh_media(job, exc)
+                except asyncio.CancelledError:
+                    await asyncio.shield(store.release_unstarted(job))
+                    raise
+            else:
+                await store.incomplete(job, str(exc))
         except asyncio.CancelledError:
             if not guard_entered:
                 await asyncio.shield(store.release_unstarted(job))

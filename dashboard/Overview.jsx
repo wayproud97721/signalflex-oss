@@ -36,6 +36,29 @@ export function change(current, prior, suffix = "") {
   return (delta > 0 ? "+" : "") + delta + (suffix || "%");
 }
 
+export function visibleSources(rows = []) {
+  return (rows ?? []).filter(row => row.source_id != null || row.messages || row.delivered ||
+    row.held || row.rejected || row.tokens || row.cost || row.unpriced);
+}
+
+export function Cost({ row }) {
+  const id = React.useId();
+  if (!row) return "—";
+  const value = Number(row.cost).toLocaleString("en-US", {
+    maximumFractionDigits: 8, minimumFractionDigits: 2,
+  });
+  const tip = count(row.unpriced) + (row.unpriced === 1 ? " call" : " calls") +
+    " without a reported price";
+  return <>
+    <b>${value}</b>
+    {row.unpriced > 0 && <>
+      <button type="button" className="price-info" popoverTarget={id}
+        aria-label={tip} title={tip}>ⓘ</button>
+      <span className="price-tip" id={id} popover="auto">{tip}</span>
+    </>}
+  </>;
+}
+
 function line(values, limit) {
   return values
     .map((value, index) =>
@@ -73,15 +96,15 @@ function Spark({ values }) {
 }
 
 function Traffic({ metrics, onNavigate }) {
-  const [week, setWeek] = useState(false);
+
   const [point, select] = useState(null);
-  const rows = week ? metrics?.daily : metrics?.hourly;
+  const rows = metrics?.series;
   const high = Math.max(
     0,
     ...(rows ?? []).flatMap((r) => series.map((k) => r[k])),
   );
   const step = Math.max(1, Math.ceil(high / 4));
-  const ticks = week ? [0, 1, 2, 3, 4, 5, 6] : [0, 6, 12, 18, 23];
+  const ticks = Array.from(new Set([0,.25,.5,.75,1].map(p => Math.round(p*((rows?.length || 1)-1)))));
   const active = rows?.[point];
   return (
     <section className="kpi-traffic">
@@ -91,20 +114,7 @@ function Traffic({ metrics, onNavigate }) {
             Message traffic <Icon name="Arrow" size={15} />
           </button>
         </h2>
-        <div className="kpi-range" role="group" aria-label="Chart period">
-          {["24 hours", "7 days"].map((text, i) => (
-            <button
-              key={text}
-              aria-pressed={Boolean(i) === week}
-              onClick={() => {
-                select(null);
-                setWeek(Boolean(i));
-              }}
-            >
-              {text}
-            </button>
-          ))}
-        </div>
+        <small>Main · Dhaka</small>
       </div>
       {!metrics ? (
         <Skeleton>Loading traffic…</Skeleton>
@@ -262,8 +272,15 @@ export default function Overview({
   const [clearing, setClearing] = useState(false);
   const [notice, setNotice] = useState("");
   const [metrics, setMetrics] = useState(null);
+  const [period, setPeriod] = useState("24h");
+  const today = new Intl.DateTimeFormat("sv-SE", {timeZone:"Asia/Dhaka"}).format(new Date());
+  const [start, setStart] = useState(today);
+  const [end, setEnd] = useState(today);
+  const invalid = period === "custom" && (!start || !end || start > end);
+  const periods = {"24h":"24 hours","7d":"7 days","30d":"30 days",all:"All time",custom:"Custom dates"};
+  const scope = periods[period];
   useEffect(() => {
-    if (!owner) return;
+    if (!owner || invalid) return;
     const controller = new AbortController();
     let running = false;
     async function load() {
@@ -272,7 +289,7 @@ export default function Overview({
       try {
         const next = await request(
           token,
-          "overview/metrics",
+          "overview/metrics?period="+period+(period==="custom" ? "&start="+start+"&end="+end : ""),
           "GET",
           undefined,
           controller.signal,
@@ -290,7 +307,7 @@ export default function Overview({
       controller.abort();
       clearInterval(timer);
     };
-  }, [token, owner, revision]);
+  }, [token, owner, revision, period, start, end, invalid]);
   if (!data && !error)
     return (
       <section>
@@ -304,32 +321,36 @@ export default function Overview({
         <button onClick={onRefresh}>Try again</button>
       </section>
     );
-  const states = data.deliveries ?? {};
+  const totals = metrics?.totals;
+  const states = metrics?.deliveries ?? (period==="24h" && !metrics ? data.deliveries : {}) ?? {};
+  const latency = totals ?? {};
+  const sources = visibleSources(metrics?.sources);
+  const activeSources = sources.filter(row => row.messages > 0);
   const total = Object.values(states).reduce((n, v) => n + Number(v), 0);
   const stats = [
     [
-      "Messages today",
-      count(data.today_messages),
-      "Since midnight",
+      "Messages received",
+      count(totals?.messages),
+      count(totals?.delivered)+" sent · "+scope,
       "History",
-      change(metrics?.daily?.at(-1)?.messages, metrics?.yesterday),
-      metrics?.daily?.map((r) => r.messages),
+      null,
+      metrics?.series?.map((r) => r.messages),
     ],
     [
       "Delivery success",
-      percent(metrics?.rate),
-      "Completed outcomes · 24h",
+      percent(totals?.rate),
+      "Completed outcomes · "+scope,
       "Delivery",
       change(metrics?.rate, metrics?.prior_rate, " pp"),
-      metrics?.daily?.map((r) => r.rate),
+      metrics?.series?.map((r) => r.rate),
     ],
     [
       "P95 delivery time",
-      seconds(data.latency?.p95),
-      "95th percentile · 24h",
+      seconds(latency.p95),
+      "Direct · "+scope,
       "Delivery",
-      change(data.latency?.p95, metrics?.prior_p95, "s"),
-      metrics?.daily?.map((r) => r.p95),
+      change(latency.p95, metrics?.prior_p95, "s"),
+      metrics?.series?.map((r) => r.p95),
     ],
     [
       "Open alerts",
@@ -342,7 +363,7 @@ export default function Overview({
       "Alerts",
     ],
   ];
-  const edits = data.edit_counts;
+  const edits = metrics?.edits;
   const sum = (...keys) =>
     edits ? keys.reduce((n, k) => n + Number(edits[k] ?? 0), 0) : null;
   const bot = data.bot;
@@ -376,6 +397,17 @@ export default function Overview({
   return (
     <div className="overview-home">
       {updated && <PageMeta>Updated {dhakaClock.format(updated)} · Dhaka</PageMeta>}
+      {owner && <div className="report-period">
+        <strong>Main · Dhaka</strong>
+        <select aria-label="Report period" value={period} onChange={e=>{if(period!==e.target.value){setPeriod(e.target.value);setMetrics(null)}}}>
+          {Object.entries(periods).map(([key, value])=><option key={key} value={key}>{value}</option>)}
+        </select>
+        {period==="custom" && <>
+          <label>From<input type="date" value={start} max={end||today} onChange={e=>{setStart(e.target.value);setMetrics(null)}}/></label>
+          <label>Through<input type="date" value={end} min={start} max={today} onChange={e=>{setEnd(e.target.value);setMetrics(null)}}/></label>
+          {invalid && <span role="alert">Choose a valid date range.</span>}
+        </>}
+      </div>}
       {metrics?.error && (
         <Feedback error>
           Trend data unavailable. Retrying in one minute.
@@ -388,9 +420,9 @@ export default function Overview({
             key={name}
             title={
               i === 0
-                ? "Since midnight compared with the same time yesterday in Dhaka"
+                ? "Received during the selected period in Dhaka"
                 : i === 2
-                  ? "95th percentile over the past 24 hours compared with the preceding 24 hours"
+                  ? "95th percentile for the selected period"
                   : undefined
             }
             onClick={() => onNavigate(page)}
@@ -408,7 +440,7 @@ export default function Overview({
             <small
               title={
                 i === 1
-                  ? "Confirmed deliveries among attempted outcomes for messages captured in the last 24 hours. Excludes pending, sending and skipped."
+                  ? "Confirmed deliveries among attempted outcomes during the selected period. Excludes pending, sending and skipped."
                   : undefined
               }
             >
@@ -423,8 +455,28 @@ export default function Overview({
           </button>
         ))}
       </div>
+      {owner && <details className="report-strip">
+        <summary>
+          <span>Signals copied <b>{count(totals?.signals)}</b></span>
+          <span>AI delivered <b>{count(totals?.analyses)}</b></span>
+          <span>AI time <b title="AI 95th percentile, posted to delivered">{seconds(latency.ai_p95)}</b></span>
+          <span>Tokens <b>{count(totals?.tokens)}</b></span>
+          <span>AI cost <Cost row={totals} /></span>
+          <span>By source</span>
+        </summary>
+        <small>Main · {scope} · AI held {count(totals?.held)} · rejected {count(totals?.rejected)} · calls {count(totals?.calls)}</small>
+        <div className="table-wrap" tabIndex={0} role="region" aria-label="Main by source">
+          <table><thead><tr>{["Source","Received","Sent","Copied","AI","Success","Direct avg","Direct P95","Tokens","Cost"].map(t=><th key={t}>{t}</th>)}</tr></thead>
+          <tbody>{sources.map(row=><tr key={row.source_id??"unknown"}>
+            <td>{row.title}</td><td>{count(row.messages)}</td><td>{count(row.delivered)}</td>
+            <td>{count(row.signals)}</td><td>{count(row.analyses)}</td><td>{percent(row.rate)}</td>
+            <td>{seconds(row.average)}</td><td>{seconds(row.p95)}</td><td>{count(row.tokens)}</td><td><Cost row={row} /></td>
+          </tr>)}</tbody></table>
+        </div>
+        {sources.some(row => row.source_id == null) && <small>Unattributed includes calls without recorded source information.</small>}
+      </details>}
       <div className="kpi-main">
-        <Traffic metrics={metrics} onNavigate={onNavigate} />
+        <Traffic key={period+start+end} metrics={metrics} onNavigate={onNavigate} />
         <section className="kpi-pipeline">
           {link("Delivery pipeline", "Delivery")}
           <small>{count(total)} total deliveries</small>
@@ -461,18 +513,18 @@ export default function Overview({
         <section>
           {link("Delivery latency", "Delivery")}
           {details([
-            ["95th percentile", seconds(data.latency?.p95)],
-            ["Average", seconds(data.latency?.average)],
-            ["Median", seconds(data.latency?.p50)],
+            ["95th percentile", seconds(latency.p95)],
+            ["Average", seconds(latency.average)],
+            ["Median", seconds(latency.p50)],
           ])}
-          <small>Posted to delivered · 24h · Target p95 &lt; 60s</small>
+          <small>Direct · Posted to delivered · {scope} · Target p95 &lt; 60s</small>
         </section>
         <section>
           {link("Media & revisions", "Edits")}
           {details([
             [
               "Media delivered",
-              count(data.media_counts?.delivered ?? 0),
+              count(totals?.media),
               "Delivery",
             ],
             ["Edits synced", count(edits?.synced ?? 0)],
@@ -507,12 +559,11 @@ export default function Overview({
         <section>
           {link("Most active sources", "Sources")}
           <small>
-            {count(data.enabled_sources)} enabled · Messages captured in 24
-            hours
+            Main · {scope}
           </small>
-          {metrics?.sources?.length ? (
+          {activeSources.length ? (
             <ol className="kpi-sources">
-              {metrics.sources.map((s, i) => (
+              {activeSources.slice(0,5).map((s, i) => (
                 <li key={i}>
                   <span>{s.title}</span>
                   <b>{count(s.messages)}</b>
@@ -595,7 +646,7 @@ export default function Overview({
             Math.floor((uptime % 3600) / 60) +
             "m"
           : "—"}{" "}
-        · {count(data.messages)} captured messages
+        · {count(totals?.messages)} captured messages
       </small>
       {activity && (
         <Drawer title="Activity details" onClose={() => setActivity(null)}>

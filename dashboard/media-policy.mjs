@@ -6,7 +6,7 @@ export const contentTypes = {
   video: "Videos",
   document: "Files",
   audio: "Audio & voice",
-  poll: "Poll snapshot",
+  poll: "Poll",
   other: "Other",
 };
 

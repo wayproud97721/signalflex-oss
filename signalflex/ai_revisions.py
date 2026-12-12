@@ -37,10 +37,18 @@ compared safely, so without a newer edit time it is left untouched.
         raise ValueError('A source revision must contain text or an image')
     digest = content_hash(text, image)
     async with conn.transaction():
+        # Serialize the archive check and insert against the retention sweep.
+        await conn.execute('SELECT pg_advisory_xact_lock_shared(78241047)')
         await conn.execute('SELECT pg_advisory_xact_lock($1)', _lock_key(source_id, telegram_message_id))
         latest = await conn.fetchrow('''SELECT * FROM ai_jobs
             WHERE source_id=$1 AND telegram_message_id=$2 ORDER BY revision DESC LIMIT 1 FOR UPDATE''',
             source_id, telegram_message_id)
+        if not latest:
+            archived = await conn.fetchrow('''SELECT id,revision,status,source_id,telegram_message_id
+                FROM stats_ai_jobs WHERE archived AND source_id=$1 AND telegram_message_id=$2
+                ORDER BY revision DESC LIMIT 1''', source_id, telegram_message_id)
+            if archived:
+                return archived, False
         if latest:
             previous_time = latest['source_edited_at'] or latest['posted_at']
             if edited_at is not None and previous_time is not None and edited_at < previous_time:

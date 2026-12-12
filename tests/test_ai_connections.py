@@ -16,6 +16,14 @@ SCHEMA = {'type': 'OBJECT', 'properties': {'ok': {'type': 'BOOLEAN'}, 'symbol': 
 KEY = 'sk-test-' + 'Z' * 32
 
 
+@pytest.mark.parametrize('requested', ['openrouter/free', 'example/model:free'])
+def test_free_router_resolved_model_has_zero_price_unless_provider_reports_cost(requested):
+    row = {'provider': 'openrouter', 'model': requested}
+    usage = {'model': 'example/model', 'input_tokens': 10}
+    assert ai_connections.cost_of(row, usage) == (0, 'price')
+    assert ai_connections.cost_of(row, dict(usage, cost_usd=1)) == (1, 'provider')
+
+
 def mock(cls, responses, seen, **kwargs):
     def handler(request):
         seen.append((request.url.path, dict(request.headers), json.loads(request.content or b'null')))

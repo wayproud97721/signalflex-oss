@@ -5,10 +5,5 @@
 🛑 Stop Loss: 2402.00
 
 🎯 Take Profit: 2399.00 | RR 1:1
-
-━━━━━━━━━━━━━━━━━━
-📡 From Source: Training Room
-📅 Posted: 4 Jan 2026
-🕒 Time: 03:04:05 AM (BDT)
-
-বিশেষ দ্রষ্টব্য: কিছু তথ্য চার্ট দেখে AI analysis করে লেখা।
+🔎 চার্ট থেকে পড়া
+📡 Training Room · 4 Jan, 3:04 AM

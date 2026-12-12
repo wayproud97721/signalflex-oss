@@ -23,6 +23,19 @@ python -c "import base64, secrets; print(base64.urlsafe_b64encode(secrets.token_
 
 Never capture this output in logs or paste it into issues. Back up the encryption key separately. A replacement key cannot decrypt existing values.
 
+## Workspace settings
+
+The owner changes these in the dashboard. They take effect without editing `.env`. Back up the database before upgrading an existing installation. See [migrations 046–049](DATABASE_SCHEMA.md#reporting-and-cleanup).
+
+| Where | What to set |
+| --- | --- |
+| Automation → Destinations | Choose Main and any extra groups. For an exact copy, choose Full and allow all content types on the source filter. Extra groups receive Direct copies only. |
+| AI → Connections and Restricted channels | Configure a free OpenRouter model (`openrouter/free` or a model ending in `:free`). Enable analysis only for sources you have permission to process. Use a vision-capable model for charts. |
+| Settings → Notifications & recovery | **Send daily summary** starts on. It sends a Bangla recap to Main at 23:59 Dhaka time. **Main group cleanup age** defaults to 360 minutes. Set it to 0 to stop Main checks or choose 1–1440 minutes. |
+| Settings → Storage & cleanup → Cleanup rules | Server checks run every 6 or 12 hours (default 6). Minimum age is 12–168 hours (default 12). **Check Main every 6 hours** starts on. |
+
+**Deletion is off by default.** Leave **Server dry run** and **Main dry run** checked while reviewing the [previews](OPERATIONS.md#cleanup-previews). The first controls database history and abandoned temporary files. The second controls eligible bot posts in Main. Neither removes posts from extra groups.
+
 ## Optional settings
 
 - Configure Telegram application credentials, collector sessions, the delivery bot, private groups and AI connections through the dashboard. `TELEGRAM_MAX_PENDING_LOGINS` limits concurrent pending logins.

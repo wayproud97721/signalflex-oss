@@ -16,23 +16,22 @@ def test_stored_image_selected_without_channel_ownership():
 
 
 @pytest.mark.parametrize('stored_kind', ['analysis_image', 'analysis_chart'])
-def test_upscaled_original_and_complete_caption_reach_same_topic(stored_kind):
+def test_restricted_jobs_send_only_checked_output_even_for_legacy_image_kinds(stored_kind):
     async def run():
         original = io.BytesIO()
         Image.new('RGB', (600, 400), 'blue').save(original, 'PNG')
         sent = []
-        async def photo(peer, path, **options):
-            assert Image.open(path).size == (1200, 800)
+        async def message(peer, text, **options):
             assert peer == -100123 and options['message_thread_id'] == 17
-            sent.append(options['caption'])
+            sent.append(text)
             return SimpleNamespace(id=30)
-        sender = SimpleNamespace(verify=AsyncMock(), send_file=photo, send_message=AsyncMock())
+        sender = SimpleNamespace(verify=AsyncMock(), send_file=AsyncMock(), send_message=message)
         job = {'origin': 'restricted_source', 'input_text': 'BUY 3500\nTP 3510',
                'output_text': 'AI analysis: verify entry.', 'output_kind': stored_kind,
                'image': original.getvalue()}
         assert await ai_engine.send_job(job, {}, -100123, 17, lambda _: sender) == [30]
-        assert sent == ['AI analysis: verify entry.\n\nOriginal text / caption\nBUY 3500\nTP 3510']
-        sender.send_message.assert_not_called()
+        assert sent == ['AI analysis: verify entry.']
+        sender.send_file.assert_not_called()
     asyncio.run(run())
 
 
@@ -64,7 +63,7 @@ def test_expired_original_is_not_silently_replaced():
     async def run():
         sender = SimpleNamespace(verify=AsyncMock(), send_file=AsyncMock(), send_message=AsyncMock())
         with pytest.raises(PermanentFailure, match='expired'):
-            await ai_engine.send_job({'origin': 'restricted_source', 'input_text': None,
+            await ai_engine.send_job({'origin': 'owner_upload', 'input_text': None,
                 'output_text': 'Analysis', 'output_kind': 'analysis_image', 'image': None},
                 {}, -100123, 17, lambda _: sender)
         sender.send_file.assert_not_called()

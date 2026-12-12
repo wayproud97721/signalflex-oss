@@ -4,6 +4,7 @@ import More from "./More.jsx";
 import { PageAction } from "./WorkspaceKit.jsx";
 import Setup from "./Setup.jsx";
 import Routing from "./Routing.jsx";
+import DailySummary from "./DailySummary.jsx";
 import StorageCleanup from "./StorageCleanup.jsx";
 import { request } from "./api.js";
 export default function Settings({
@@ -85,6 +86,7 @@ export default function Settings({
             version={botVersion}
             onMutation={() => OV((v) => v + 1)}
           />
+          <DailySummary token={token} />
           <Operations
             token={token}
             version={operationsVersion}
@@ -113,7 +115,7 @@ function Operations({ token, version, onMutation }) {
         edit_reconciliation_window_hours: 24,
         edit_reconciliation_interval_seconds: 30,
         delay_threshold_seconds: 30,
-        chatter_cleanup_minutes: 60,
+        chatter_cleanup_minutes: 360,
         ...value.policy,
       },
       telegram: { ...value.telegram, bot_token: "" },
@@ -186,7 +188,7 @@ function Operations({ token, version, onMutation }) {
           edit_reconciliation_interval_seconds: Number(
             p.edit_reconciliation_interval_seconds ?? 30,
           ),
-          chatter_cleanup_minutes: Number(p.chatter_cleanup_minutes ?? 60),
+          chatter_cleanup_minutes: Number(p.chatter_cleanup_minutes ?? 360),
         },
       });
       accept(await request(token, "operational-settings"));
@@ -425,7 +427,7 @@ function Operations({ token, version, onMutation }) {
                   {field(
                     "policy",
                     "chatter_cleanup_minutes",
-                    "Delete non-signal chatter after · minutes (0 = off, max 1440)",
+                    "Main group cleanup age · minutes (0 = off, max 1440)",
                     "number",
                     { required: true, min: 0, max: 1440, step: 1 },
                   )}

@@ -466,6 +466,8 @@ async def destination(body: Destination, request: Request):
         _, _, enabled = await configuration(s.pool)
         if enabled:
             raise HTTPException(409, 'Pause forwarding before changing its destination')
+        if await s.pool.fetchval('SELECT EXISTS(SELECT 1 FROM destination_routes WHERE peer_id=$1)', int(body.peer_id)):
+            raise HTTPException(409, 'An extra destination cannot also be Main')
         topic_closed=False
         async with account_client(s.pool,body.account_id) as client:
             ds = await client.get_dialogs()
@@ -516,6 +518,8 @@ async def activation(body: Activation, request: Request):
             thread_id=int(raw_thread) if raw_thread else None
             if not bot or not verified or json.loads(verified)!=route_binding(bot['id'],destination,thread_id):
                 raise HTTPException(409,'Configure a delivery bot and verify its private destination first')
+            if await s.pool.fetchval('SELECT EXISTS(SELECT 1 FROM destination_routes WHERE peer_id=$1)', destination):
+                raise HTTPException(409, 'An extra destination cannot also be Main')
             await verify_destination(bot,destination,thread_id)
             count = await s.pool.fetchval('''SELECT count(*) FROM accounts a
                 JOIN account_sessions se ON se.account_id=a.id

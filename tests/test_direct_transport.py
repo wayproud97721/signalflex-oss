@@ -45,13 +45,20 @@ def poll():
     return original
 
 
-def test_only_enabled_poll_snapshots_are_delivered_with_no_voter_information():
+def test_only_enabled_native_polls_are_delivered_with_no_voter_information():
     original = poll()
     transport, client = selected(original, ['poll'])
     assert json.loads(media_reference(original))['category'] == 'poll'
     original.media.results.total_voters += 1
+    bot = BotSender('fake', 42)
+    bot.request = AsyncMock(return_value={'message_id': 71, 'from': {'id': 42, 'is_bot': True}})
+    transport.pool.bot = bot
     assert asyncio.run(transport.send(JOB)) == 71
-    assert client.send_message.await_args.args[1] == 'Poll (snapshot)\nSession?\n1. AM\n2. PM'
+    method, payload = bot.request.await_args.args
+    assert method == 'sendPoll' and payload['question'] == 'Session?'
+    assert [opt['text'] for opt in payload['options']] == ['AM', 'PM']
+    assert payload['is_anonymous'] and 'voters' not in str(payload) and 'Private' not in str(payload)
+    client.send_message.assert_not_awaited()
     assert transport.pool.fetchrow.await_args.args[1:] == (1, None)
     client.send_file.assert_not_awaited()
     for allowed in ([], ['text'], ['other']):

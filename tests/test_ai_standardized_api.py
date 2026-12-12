@@ -75,9 +75,9 @@ def test_settings_reject_unconfigured_standardized_route(monkeypatch, route, sel
     async def settings(_):
         return {"enabled": False, "standardized_output": False}
     async def is_ready(*args, **kwargs):
-        return ready
+        return [], [1] if ready else []
     monkeypatch.setattr(ai_engine, "ai_settings", settings)
-    monkeypatch.setattr(ai_api.ai_connections, "ready", is_ready)
+    monkeypatch.setattr(ai_api.restricted_posts.FreeRouter, "eligible", is_ready)
     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(pool=conn)))
     with pytest.raises(ai_api.HTTPException) as caught:
         asyncio.run(ai_api.put_settings(ai_api.AISettingsInput(enabled=True, standardized_output=True,

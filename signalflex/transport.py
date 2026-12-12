@@ -10,7 +10,16 @@ from signalflex.delivery import RetryBeforeSend, PermanentFailure, DeliveryOutco
 from signalflex.media import native_image, native_sticker, sticker_kind, photo_file, MediaUnavailable, IncompleteFailure
 from signalflex.bot_delivery import verified_bot,configured_thread
 from signalflex.direct_timing import measure_media
-from signalflex.media import filtered_kind, other_snapshot
+from signalflex.media import filtered_kind, other_snapshot, refreshed_media
+from signalflex.delivery import MediaChanged
+from signalflex.media_policy import MediaKind
+from typing import get_args
+
+
+# Both copies of a mapped post share the original formatting. Other Main
+# sources retain their legacy attribution and content preferences.
+MAPPED_POST = 'EXISTS (SELECT 1 FROM deliveries mirror WHERE mirror.message_id=m.id AND mirror.routing_id IS NOT NULL)'
+ALL_MEDIA = get_args(MediaKind)
 from signalflex.media_policy import policy_sql
 
 log = logging.getLogger(__name__)
@@ -133,8 +142,11 @@ class TelegramTransport:
         self.pool, self.clients = pool, clients
 
     async def send(self, job):
-        row = await self.pool.fetchrow(f'''SELECT m.*,s.telegram_peer_id,s.title,{policy_sql("$2::bigint")}
+        row = await self.pool.fetchrow(f'''SELECT m.*,s.telegram_peer_id,s.title,s.copying_restricted,{MAPPED_POST} AS mapped,{policy_sql("$2::bigint")}
             FROM messages m JOIN sources s ON s.id=m.source_id WHERE m.id=$1''', job['message_id'], job.get('routing_id'))
+        if row.get('copying_restricted'):
+            raise DeliverySkipped('Restricted sources are not copied directly')
+        exact = job.get('routing_id') is not None or row.get('mapped', False)
         accounts = await self.pool.fetch('''SELECT a.label FROM accounts a JOIN team_users u ON u.id=a.owner_user_id AND u.active
             JOIN account_sources x ON x.account_id=a.id JOIN sources s ON s.id=x.source_id
             WHERE a.enabled AND s.enabled AND x.source_id=$1''', row['source_id'])
@@ -153,6 +165,8 @@ class TelegramTransport:
                 raise PermanentFailure('Destination configuration changed; historical delivery requires review')
             if thread != await configured_thread(self.pool):
                 raise PermanentFailure('Configuration changed; automatic replay prohibited')
+        if exact and not text_only and row.get('media_allowed') is None:
+            row = dict(row, media_allowed=ALL_MEDIA)
         if row.get('media_allowed') == []:
             raise DeliverySkipped('Direct filter: all content types disabled')
         async def parent_receipt(source_message_id):
@@ -210,9 +224,24 @@ class TelegramTransport:
                 raise IncompleteFailure('Original source mismatch; not sent partially')
             if len(fetched) != len(wanted):
                 raise IncompleteFailure('Original message unavailable; not sent partially')
+            if reference:
+                refresh = refreshed_media(row, members, fetched, is_album)
+                if refresh:
+                    if job.get('destination_message_id') or job.get('destination_message_ids'):
+                        raise DeliveryOutcomeUnknown(job.get('destination_message_ids') or [job['destination_message_id']])
+                    raise MediaChanged(row.get('revision', 1), refresh)
             uploads = None
-            if row.get('media_allowed') is not None:
-                files, tails = filtered_parts(row, members, fetched, is_album, attribution=not text_only)
+            allowed = row.get('media_allowed')
+            poll = (not is_album and isinstance(getattr(fetched[0], 'media', None), types.MessageMediaPoll)
+                    and ('poll' in allowed if allowed is not None else not text_only))
+            if poll:
+                if getattr(fetched[0], 'id', None) != wanted[0]:
+                    raise IncompleteFailure('Original poll unavailable')
+                filtered_kind(fetched[0], reference, False)
+                originals.append(fetched[0])
+                text_only = False
+            elif allowed is not None:
+                files, tails = filtered_parts(row, members, fetched, is_album, attribution=not exact and not text_only)
                 if not files and not tails:
                     raise DeliverySkipped('Direct filter: no selected content in this post')
                 uploads = [kind for _, kind, _, _ in files]
@@ -238,7 +267,7 @@ class TelegramTransport:
                         sticker = True
                     elif reference and not text_only:
                         native_image(original,reference)
-                    text, entities = content(member, attribution=not text_only and index == captioned)
+                    text, entities = content(member, attribution=not exact and not text_only and index == captioned)
                     if text_only:
                         if text.strip():
                             tails.extend(chunks(text, entities))
@@ -261,7 +290,14 @@ class TelegramTransport:
             expected_count = len(tails) if text_only else (len(originals) if reference else 1) + len(tails)
             await self.pool.execute("UPDATE deliveries SET expected_message_count=$2,sender_type='bot',sender_id=$3,synced_revision=$4 WHERE id=$1",
                 job['id'], expected_count,sender.expected_id,row.get('revision',1))
-            if sticker:
+            if poll:
+                send_started = True
+                sent = await sender.send_poll(destination, originals[0].media, reply_to=reply_to, message_thread_id=thread)
+                if type(getattr(sent, 'id', None)) is not int or sent.id <= 0:
+                    raise DeliveryOutcomeUnknown()
+                known_ids = [sent.id]
+                await persist_receipts()
+            elif sticker:
                 async with AsyncExitStack() as stack:
                     async with asyncio.timeout(MEDIA_DOWNLOAD_TIMEOUT):
                         path = await stack.enter_async_context(photo_file(client, originals[0], sticker=True))

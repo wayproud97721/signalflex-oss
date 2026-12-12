@@ -9,21 +9,43 @@ import ast
 import re
 from decimal import Decimal, InvalidOperation
 
-NUM = r'(\d{1,7}(?:[.,]\d{1,8})?)'
 SPECIAL_SYMBOLS = ('GOLD', 'SILVER', 'US30', 'NAS100', 'US100', 'SPX500', 'US500', 'GER40', 'GER30', 'UK100',
     'USOIL', 'UKOIL', 'WTI', 'BRENT', 'XAUUSD', 'XAGUSD', 'DXY', 'JPN225', 'HK50')
 QUOTES = 'USDT|USDC|USD|EUR|GBP|JPY|CHF|AUD|CAD|NZD|BTC|ETH'
 SYMBOL_RE = re.compile(r'(?<![A-Z0-9])(' + '|'.join(SPECIAL_SYMBOLS) + r'|[A-Z]{2,6}/?(?:' + QUOTES + r'))(?![A-Z0-9])')
 DIRECTION_RE = re.compile(r'(?<![A-Z])(BUY|SELL|LONG|SHORT)(?![A-Z])')
-SL_RE = re.compile(r'(?<![A-Z])(?:SL|S/L|STOP\s*LOSS|STOPLOSS)\s*[:=@\-]?\s*' + NUM)
-TP_RE = re.compile(r'(?<![A-Z])(?:TP|T/P|TAKE\s*PROFIT|TARGET)(?:\s*\d(?![\d.,]))?\s*[:=@\-]?\s*' + NUM)
-ENTRY_RE = re.compile(r'(?<![A-Z])(?:ENTRY|ENTER|PRICE|@|AT)\s*(?:ZONE|PRICE|POINT|AREA)?\s*[:=@\-]?\s*' + NUM
-    + r'(?:\s*(?:-|–|TO|/|~)\s*' + NUM + ')?')
-DIRECT_ENTRY_RE = re.compile(r'(?<![A-Z])(?:BUY|SELL|LONG|SHORT)(?:\s+(?:LIMIT|STOP|NOW|MARKET))?\s+(?:[A-Z0-9/]{3,10}\s+)?(?:(?:LIMIT|STOP|NOW|MARKET)\s+)?@?\s*'
-    + NUM + r'(?:\s*(?:-|–|TO|/|~)\s*' + NUM + ')?')
+# Keep price matches on the same line as their labels. A nearby axis tick
+# or a price labelled "current" is not evidence for an absent entry.
+_VALUE = r'(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3},\d{4,8}|\d{1,16}(?:\.\d{1,16})?)(?![\dA-Z]|\.\d)'
+_PRICE = re.compile(_VALUE)
+_LABEL = re.compile(
+    r'(?<![A-Z0-9])(?:(?P<ordinal>\d{1,2})(?:ST|ND|RD|TH)[ \t]+)?'
+    r'(?:(?P<entry>ENTRY|ENTRIES|ENTER|E(?=\d))|'
+    r'(?P<stop>SL|S/L|STOP[ \t]*LOSS)|(?P<tp>TPS?|T/P|TAKE[ \t]*PROFITS?|TARGETS?))'
+    r'(?![A-Z])')
+_DIRECT = re.compile(
+    r'(?<![A-Z])(?:BUY|SELL|LONG|SHORT)(?![A-Z])'
+    r'(?:[ \t]+(?:LIMIT|STOP(?![ \t]*LOSS)|NOW|MARKET|AT|ZONE|AREA|'
+    + SYMBOL_RE.pattern + r')){0,4}')
+_SEPARATOR = re.compile(r'[ \t]*(?:(?:AT\b|[:=@\-–—→])+[ \t]*)?')
+_LIST = re.compile(r'[ \t]*(?:[,/|&+]|\bAND\b)[ \t]*')
+_RANGE = re.compile(r'[ \t]*(?:[-–—~]|\bTO\b|/)[ \t]*')
+_INDEX = re.compile(r'[ \t]*(?:[#(][ \t]*)?(\d{1,2})(?!\d|[.,]\d)(?:\)|\.)?')
+_PAIRED = re.compile(r'[ \t]*/[ \t]*#?(\d{1,2})(?=[ \t]*[:=@])')
+_DIGITS = str.maketrans('০১২৩৪৫৬৭৮৯', '0123456789')
+_BANGLA = {
+    'গোল্ড': 'GOLD', 'সোনা': 'GOLD', 'সিলভার': 'SILVER',
+    'বাই': 'BUY', 'কিনুন': 'BUY', 'সেল': 'SELL', 'বিক্রি': 'SELL',
+    'লিমিট': 'LIMIT', 'এন্ট্রি': 'ENTRY', 'এন্ট্রী': 'ENTRY', 'প্রবেশ': 'ENTRY',
+    'জোন': 'ZONE', 'থেকে': 'TO', 'এসএল': 'SL', 'এস এল': 'SL',
+    'স্টপ লস': 'SL', 'স্টপলস': 'SL', 'টিপি': 'TP', 'টি পি': 'TP',
+    'টার্গেট': 'TP', 'টেক প্রফিট': 'TP', 'প্রথম': '1ST', 'দ্বিতীয়': '2ND',
+    '১ম': '1ST', '২য়': '2ND', 'ওপেন': 'OPEN',
+}
+_WORD = re.compile(r'(?<![ঀ-৿])(?:' + '|'.join(map(re.escape, _BANGLA)) + r')(?![ঀ-৥])')
 
 PRICE_FIELDS = ('entry_price', 'entry_zone_low', 'entry_zone_high', 'stop_loss')
-LIST_FIELDS = ('take_profits', 'support_levels', 'resistance_levels')
+LIST_FIELDS = ('entry_prices', 'take_profits', 'support_levels', 'resistance_levels')
 
 
 def number(value):
@@ -41,18 +63,34 @@ def number(value):
     if not re.fullmatch(r'\d+(?:\.\d+)?', text):
         return None
     try:
-        return Decimal(text).normalize()
+        return Decimal(text)
     except InvalidOperation:
         return None
 
 
+def _normalize(text):
+    upper = _WORD.sub(lambda m: _BANGLA[m[0]], (text or '').upper()).translate(_DIGITS)
+    return re.sub(r'[📍🎯🛑🔴🟢💰➡️👉✅✔★*\x60⚡🔹]', ' ', upper).replace('：', ':')
+
+
 def numbers_in(text):
-    return {n for n in (number(m) for m in re.findall(r'\d[\d,]*(?:\.\d+)?', text or '')) if n is not None}
+    """Do not let an entry/target index serve as independent price evidence."""
+    written = _normalize(text)
+    pieces = []
+    cursor = 0
+    for match in _LABEL.finditer(written):
+        ordinal, end = _index(written, match)
+        if ordinal and (pair := _PAIRED.match(written, end)):
+            end = pair.end()
+        pieces.append(written[cursor:match.start()])
+        cursor = end
+    pieces.append(written[cursor:])
+    return {n for n in (number(m[0]) for m in _PRICE.finditer(' '.join(pieces))) if n is not None}
 
 
 def empty_signal():
     return {'is_trading_signal': False, 'symbol': None, 'direction': None, 'order_type': None,
-        'entry_price': None, 'entry_zone_low': None, 'entry_zone_high': None, 'stop_loss': None,
+        'entry_price': None, 'entry_prices': [], 'entry_zone_low': None, 'entry_zone_high': None, 'stop_loss': None,
         'take_profits': [], 'support_levels': [], 'resistance_levels': [], 'timeframe': None,
         'visible_text': '', 'chart_present': False, 'chart_description': '', 'uncertain_fields': [], 'notes': ''}
 
@@ -88,12 +126,141 @@ def chart_interval(signal):
     return value if value and not value.isdigit() else None
 
 
+def _index(text, match):
+    """Consume the ordinal separately, even for TP3: OPEN."""
+    start = match.end()
+    if match['ordinal']:
+        return int(match['ordinal']), start
+    index = _INDEX.match(text, start)
+    if not index or match['stop']:
+        return None, start
+    # TP 25 can itself be a price, but TP25, TP 2 and TP 25: ... are labels.
+    if (len(index[1]) == 1 or not index[0][0].isspace() or '#' in index[0] or ')' in index[0]
+            or re.match(r'[ \t]*(?:[:=@]|\d|OPEN\b|HIT\b|DONE\b)', text[index.end():])):
+        return int(index[1]), index.end()
+    return None, start
+
+
+def _values(text, start, *, entry=False, multiple=False):
+    """Read one contiguous labelled field, retaining exact price strings."""
+    first = _PRICE.match(text, _SEPARATOR.match(text, start).end())
+    if not first:
+        return [], None
+    if entry and not multiple:
+        separator = _RANGE.match(text, first.end())
+        if separator and (second := _PRICE.match(text, separator.end())):
+            return [], tuple(sorted((first[0], second[0]), key=number))
+    values = [first[0]]
+    cursor = first.end()
+    while separator := _LIST.match(text, cursor):
+        following = _PRICE.match(text, separator.end())
+        if not following:
+            break
+        values.append(following[0])
+        cursor = following.end()
+    return values, None
+
+
+_MARK = re.compile(r'(?<!\w)(SUPPORT|RESISTANCE|DEMAND|SUPPLY|ORDER BLOCK|FVG|KEY LEVELS?|'
+                   r'সাপোর্ট|রেজিস্ট্যান্স|ডিমান্ড|সাপ্লাই)(?:[ \t]+(?:ZONE|AREA))?(?!\w)')
+_QUOTE = re.compile(r'(?<!\w)(?:CURRENT(?: PRICE)?|CMP|LAST PRICE|AXIS)(?!\w)')
+
+
+def annotations(text):
+    """Literal secondary areas and current quotes are separate from trade roles."""
+    text = _normalize(text)
+    marks, quotes = {}, set()
+    for match in _QUOTE.finditer(text):
+        value = _PRICE.match(text, _SEPARATOR.match(text, match.end()).end())
+        if value:
+            quotes.add(number(value[0]))
+    for match in _MARK.finditer(text):
+        label = match[1]
+        values, bounds = _values(text, match.end(), entry=not label.startswith('KEY'))
+        if bounds:
+            marks[(label, *map(number, bounds))] = bounds
+        for value in values:
+            marks[label, number(value), None] = (value, None)
+    return marks, quotes
+
+
+def _levels(text, signal):
+    entries, targets, zones, stops = {}, {}, set(), set()
+    next_entry = next_target = 1
+    conflicts = {}
+    for match in _LABEL.finditer(text):
+        index, start = _index(text, match)
+        entry = bool(match['entry'])
+        paired = None
+        if index is not None:
+            # "Entry 1/2: 4240 / 4245" labels two independent orders.
+            paired = _PAIRED.match(text, start)
+            if paired:
+                start = paired.end()
+        elif entry:
+            qualifier = re.match(r'[ \t]+(?:ZONE|PRICE|POINT|AREA)\b', text[start:])
+            if qualifier:
+                start += qualifier.end()
+        values, zone = _values(text, start, entry=entry, multiple=bool(paired))
+        if match['stop']:
+            stops.update(values)
+            continue
+        if zone:
+            zones.add(zone)
+            continue
+        slots, name = (entries, 'entry_prices') if entry else (targets, 'take_profits')
+        n = index or (next_entry if entry else next_target)
+        for i, value in enumerate(values):
+            if paired and i == 1:
+                n = int(paired[1])
+            if n in slots and number(slots[n]) != number(value):
+                conflicts.setdefault(name, set()).add(n)
+            else:
+                slots[n] = value
+            n += 1
+        if not values and re.match(r'[ \t]*[:=-]?[ \t]*OPEN\b', text[start:]):
+            n += 1
+        if entry:
+            next_entry = max(n, next_entry)
+        else:
+            next_target = max(n, next_target)
+
+    for match in _DIRECT.finditer(text):
+        values, zone = _values(text, match.end(), entry=True)
+        if zone:
+            zones.add(zone)
+        elif values and not entries:
+            entries = dict(enumerate(values, 1))
+    if len(zones) == 1:
+        signal['entry_zone_low'], signal['entry_zone_high'] = next(iter(zones))
+    elif zones:
+        signal['uncertain_fields'].append('entry_zone_low')
+    if len(stops) == 1:
+        signal['stop_loss'] = next(iter(stops))
+    elif stops:
+        signal['uncertain_fields'].append('stop_loss')
+    if conflicts:
+        signal['conflicting_levels'] = {name: sorted(indices) for name, indices in conflicts.items()}
+        signal['uncertain_fields'].extend(conflicts)
+        for name, indices in conflicts.items():
+            slots = entries if name == 'entry_prices' else targets
+            for idx in indices:
+                del slots[idx]
+    signal['entry_numbers'] = sorted(entries)
+    if len(entries) == 1:
+        signal['entry_price'] = next(iter(entries.values()))
+    else:
+        signal['entry_prices'] = [entries[n] for n in sorted(entries)]
+    signal['take_profit_numbers'] = sorted(targets)
+    signal['take_profits'] = [targets[n] for n in sorted(targets)]
+
+
 def rule_parse(text):
     """Deterministic parser for plain-text signals. Returns a signal dict and
     whether it found the minimum set (symbol, direction, entry, SL or TP)."""
     signal = empty_signal()
-    upper = (text or '').upper()
-    signal['timeframe'] = interval(text)
+    upper = _normalize(text)
+    signal['timeframe'] = interval(upper)
     signal['visible_text'] = text or ''
     symbols = list(dict.fromkeys(canonical_symbol(m) for m in SYMBOL_RE.findall(upper)))
     directions = list(dict.fromkeys('BUY' if d in ('BUY', 'LONG') else 'SELL' for d in DIRECTION_RE.findall(upper)))
@@ -111,20 +278,8 @@ def rule_parse(text):
         signal['order_type'] = 'market'
     elif re.search(r'(?<![A-Z])(?:BUY|SELL)\s+STOP(?!\s*LOSS)', upper):
         signal['order_type'] = 'stop'
-    entry = DIRECT_ENTRY_RE.search(upper) or ENTRY_RE.search(upper)
-    if entry:
-        low, high = entry.group(1), entry.group(2)
-        if high:
-            signal['entry_zone_low'], signal['entry_zone_high'] = low, high
-        else:
-            signal['entry_price'] = low
-    stops = list(dict.fromkeys(SL_RE.findall(upper)))
-    if len(stops) == 1:
-        signal['stop_loss'] = stops[0]
-    elif stops:
-        signal['uncertain_fields'].append('stop_loss')
-    signal['take_profits'] = list(dict.fromkeys(TP_RE.findall(upper)))
-    has_entry = bool(signal['entry_price'] or signal['entry_zone_low'])
+    _levels(upper, signal)
+    has_entry = bool(signal['entry_price'] or signal['entry_prices'] or signal['entry_zone_low'])
     complete = bool(signal['symbol'] and signal['direction'] and has_entry
         and (signal['stop_loss'] or signal['take_profits']) and not signal['uncertain_fields'])
     signal['is_trading_signal'] = complete
@@ -137,6 +292,7 @@ SCHEMA = {'type': 'OBJECT', 'properties': {
     'direction': {'type': 'STRING', 'enum': ['BUY', 'SELL'], 'nullable': True},
     'order_type': {'type': 'STRING', 'enum': ['market', 'limit', 'stop'], 'nullable': True},
     'entry_price': {'type': 'STRING', 'nullable': True},
+    'entry_prices': {'type': 'ARRAY', 'items': {'type': 'STRING'}},
     'entry_zone_low': {'type': 'STRING', 'nullable': True},
     'entry_zone_high': {'type': 'STRING', 'nullable': True},
     'stop_loss': {'type': 'STRING', 'nullable': True},
@@ -158,6 +314,7 @@ Read the authorized input below (text and/or image) and copy the trading signal 
 Strict rules:
 - Copy every price exactly as it is written in the input, as a string, with the same digits and decimals. Never round, convert, complete or estimate a number.
 - Only report a value if it is clearly written or labelled in the input. If a value is missing, write null (or an empty list). Never infer stop loss, take profit, entry or levels from the chart shape, candles, indicators or your own opinion.
+- For multiple entries put each price in entry_prices, never the list number. Do not turn them into a zone.
 - direction is BUY or SELL only when the input states it (buy/long = BUY, sell/short = SELL).
 - support_levels / resistance_levels only when the input labels them as support/resistance (or S/R).
 - visible_text: transcribe the signal text and every price with its label, verbatim, including price tags on a chart
@@ -266,7 +423,7 @@ def verify(signal, *, source_text=None, check=None, rule=None, image=False):
     for field, label in (('symbol', 'symbol'), ('direction', 'Buy/Sell direction')):
         if not signal.get(field):
             issues.append(f'The {label} could not be read.')
-    if not (signal.get('entry_price') or signal.get('entry_zone_low')):
+    if not (signal.get('entry_price') or signal.get('entry_prices') or signal.get('entry_zone_low')):
         issues.append('No entry price or entry zone could be read.')
     if not (signal.get('stop_loss') or signal.get('take_profits')):
         issues.append('No stop loss or take profit could be read.')
@@ -286,7 +443,7 @@ def verify(signal, *, source_text=None, check=None, rule=None, image=False):
         issues.append('Two independent AI readings disagree on: ' + ', '.join(differing) + '.')
     if rule is not None:
         mine, theirs = comparable(signal), comparable(rule)
-        differing = [k for k in ('symbol', 'direction', 'entry_price', 'entry_zone_low', 'entry_zone_high', 'stop_loss', 'take_profits')
+        differing = [k for k in ('symbol', 'direction', 'entry_price', 'entry_prices', 'entry_zone_low', 'entry_zone_high', 'stop_loss', 'take_profits')
             if theirs[k] not in (None, []) and mine[k] != theirs[k]]
         if differing:
             issues.append('The AI and the rule parser disagree on: ' + ', '.join(differing) + '.')
@@ -298,6 +455,7 @@ def consistency(signal):
     """Flag (never fix) levels that contradict the stated direction."""
     direction = signal.get('direction')
     entries = [number(signal.get(f)) for f in ('entry_price', 'entry_zone_low', 'entry_zone_high')]
+    entries.extend(map(number, signal.get('entry_prices') or []))
     entries = [e for e in entries if e is not None]
     if not direction or not entries:
         return []
@@ -326,12 +484,19 @@ def summary(signal):
         lines.append(f"Timeframe: {signal['timeframe']}")
     if signal.get('entry_zone_low') and signal.get('entry_zone_high'):
         lines.append(f"Entry zone: {signal['entry_zone_low']} – {signal['entry_zone_high']}")
+    entries = signal.get('entry_prices') or []
+    indexes = signal.get('entry_numbers') or []
+    if entries:
+        for i, value in enumerate(entries):
+            lines.append(f"Entry {indexes[i] if i < len(indexes) else i + 1}: {value}")
     elif signal.get('entry_price'):
-        lines.append(f"Entry: {signal['entry_price']}")
+        label = f'Entry {indexes[0]}' if indexes and indexes[0] != 1 else 'Entry'
+        lines.append(f"{label}: {signal['entry_price']}")
     if signal.get('stop_loss'):
         lines.append(f"SL: {signal['stop_loss']}")
-    for i, tp in enumerate(signal.get('take_profits') or [], 1):
-        lines.append(f'TP{i}: {tp}')
+    indexes = signal.get('take_profit_numbers') or []
+    for i, tp in enumerate(signal.get('take_profits') or []):
+        lines.append(f'TP{indexes[i] if i < len(indexes) else i + 1}: {tp}')
     if signal.get('support_levels'):
         lines.append('Support: ' + ', '.join(signal['support_levels']))
     if signal.get('resistance_levels'):

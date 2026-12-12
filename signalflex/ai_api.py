@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import AwareDatetime, BaseModel, Field
-from signalflex import ai_analysis, ai_engine, ai_connections, signal_format
+from signalflex import ai_analysis, ai_engine, ai_connections, restricted_posts, signal_format
 from signalflex.ai_connections import iso as iso
 from signalflex.ai_render import render_levels_chart
 
@@ -87,20 +87,17 @@ async def public_status(pool):
     await ai_connections.import_legacy_key(pool)
     config = await ai_engine.ai_settings(pool)
     state = await ai_engine.runtime_state(pool)
-    primary = await ai_connections.primary(pool)
-    _, free_connections = await ai_connections.chain(pool, free_only=True)
     standardized = bool(config.get('standardized_output', False))
     free_only = bool(config.get('standardized_free_only', True))
     connection_id = config.get('standardized_connection_id')
-    _, selected_connections = await ai_connections.chain(pool, free_only=free_only, connection_id=connection_id)
-    if standardized:
-        primary = selected_connections[0] if selected_connections else None
-    fallbacks = await pool.fetchval("SELECT count(*) FROM ai_connections WHERE role='fallback'")
-    chain = await pool.fetch("""SELECT id,name,model,role,status,paused_until FROM ai_connections
-        ORDER BY CASE role WHEN 'primary' THEN 0 WHEN 'fallback' THEN 1 ELSE 2 END, fallback_rank, id""")
+    usable, configured = await restricted_posts.FreeRouter(pool).eligible()
+    selected_connections = [r for r in usable if connection_id is None or r['id'] == connection_id]
+    chain = [r for r in configured if connection_id is None or r['id'] == connection_id]
+    primary = selected_connections[0] if selected_connections else None
+    fallbacks = max(0, len(selected_connections) - 1)
     usage = await pool.fetch("""SELECT day,model,requests,succeeded,failed,quota_hits,input_tokens,output_tokens FROM ai_usage
         WHERE day>=(now() AT TIME ZONE 'America/Los_Angeles')::date-6 ORDER BY day DESC, model""")
-    counts = {r['status']: r['total'] for r in await pool.fetch('SELECT status,count(*) total FROM ai_jobs GROUP BY status')}
+    counts = {r['status']: r['total'] for r in await pool.fetch('SELECT status,count(*) total FROM metric_ai_jobs GROUP BY status')}
     bot_ready = await ai_engine.destination(pool) is not None
     timings = await pool.fetchrow("""SELECT
         count(*) FILTER (WHERE processing_completed_at>=processing_started_at) AS processing_samples,
@@ -113,15 +110,11 @@ async def public_status(pool):
             FILTER (WHERE delivered_at>=posted_at) AS delivery_median,
         percentile_cont(0.95) WITHIN GROUP (ORDER BY extract(epoch FROM delivered_at-posted_at))
             FILTER (WHERE delivered_at>=posted_at) AS delivery_p95
-        FROM ai_jobs WHERE standardized_output AND created_at>=now()-interval '24 hours'""")
-    free_ids = {r['id'] for r in selected_connections}
-    if standardized:
-        chain = [r for r in chain if r['id'] in free_ids]
-        fallbacks = max(0, len(selected_connections) - 1)
+        FROM metric_ai_jobs WHERE standardized_output AND created_at>=now()-interval '24 hours'""")
     return {'enabled': config['enabled'], 'standardized_output': standardized,
-        'free_connection_ready': bool(free_connections), 'standardized_free_only': free_only,
+        'free_connection_ready': bool(usable), 'standardized_free_only': free_only,
         'standardized_connection_id': connection_id, 'selected_connection_ready': bool(selected_connections),
-        'available_connections': [{'id': r['id'], 'name': r['name'], 'provider': r['provider'], 'role': r['role']} for r in await pool.fetch("SELECT id,name,provider,role FROM ai_connections WHERE role IN ('primary','fallback') ORDER BY id")],
+        'available_connections': [{k: r[k] for k in ('id', 'name', 'provider', 'role', 'model')} for r in configured],
         'timings': {k: float(v) if v is not None else None for k, v in dict(timings).items()},
         'connection': primary and {'id': primary['id'], 'name': primary['name'], 'provider': primary['provider'],
             'model': primary['model'], 'status': primary['status'], 'status_message': primary['status_message']},
@@ -162,10 +155,10 @@ async def put_settings(body: AISettingsInput, request: Request):
                 selected = config.get('standardized_connection_id')
                 if not free_only and not selected:
                     raise HTTPException(422, 'Select the exact AI connection before enabling the selected-provider route')
-                if not await ai_connections.ready(conn, free_only=free_only, connection_id=selected):
-                    raise HTTPException(422, 'Select an enabled connection. Free-only processing additionally requires owner-confirmed Gemini free-tier eligibility')
-            elif config['enabled'] and not await ai_connections.ready(conn):
-                raise HTTPException(422, 'Add an AI connection and make it primary before enabling AI')
+            if config['enabled']:
+                router = restricted_posts.FreeRouter(conn, connection_id=config.get('standardized_connection_id'))
+                if not (await router.eligible())[1]:
+                    raise HTTPException(422, 'Select an enabled free OpenRouter model')
             await ai_engine.save_ai_settings(conn, config)
             await conn.execute("INSERT INTO audit_events(actor,action) VALUES('owner','ai_settings_updated')")
     wake = getattr(request.app.state, 'ai_wake', None)
@@ -342,6 +335,8 @@ async def approve(job_id: int, body: Approval, request: Request):
     if row['output_kind'] is None:
         raise HTTPException(409, 'This job has not been processed yet')
     text = body.output_text.strip() if body.output_text is not None else row['output_text']
+    if restricted_posts.reproduces_input(row, text):
+        raise HTTPException(422, 'Write a short analysis in your own words before approving')
     if row['output_kind'] == 'text' and not text:
         raise HTTPException(422, 'The message text is empty')
     return await transition(request, job_id, ('needs_review',), 'approved', output_text=text)
@@ -357,6 +352,14 @@ async def retry(job_id: int, request: Request):
     """Re-run extraction for a failed job, or process a queued one now instead of
     waiting for its back-off. Delivery is never retried from here."""
     return await transition(request, job_id, ('failed', 'queued'), 'queued', attempts=0)
+
+
+def saved_reading(extraction, text):
+    # Only the internal validator creates these markers. Re-cleaning its
+    # filtered result as raw model output loses sparse level numbers and evidence.
+    if extraction.get('_verified_levels') is True:
+        return dict(extraction)
+    return ai_analysis.clean(extraction, source_text=text)
 
 
 @router.post('/ai/jobs/{job_id}/resend')
@@ -393,25 +396,28 @@ async def resend(job_id: int, request: Request, body: SavedReplay | None = None)
                     row['image'], row['image_mime'], row['image_sha256'], digest, row['posted_at'],
                     row['source_id'], list(row['source_message_ids'] or ([row['telegram_message_id']] if row['telegram_message_id'] else [])),
                     job_id, bool(config.get('standardized_free_only', True)), config.get('standardized_connection_id'))
-                await conn.execute('UPDATE ai_jobs SET root_job_id=id WHERE id=$1', replay)
+                await conn.execute('UPDATE ai_jobs SET root_job_id=id,origin=$2,sender_trusted=$3 WHERE id=$1',
+                    replay, 'restricted_source' if row['source_id'] or row['origin'] == 'restricted_source' else 'owner_upload',
+                    row['sender_trusted'])
                 await conn.execute("INSERT INTO audit_events(actor,action) VALUES('owner',$1)", f'ai_standardized_replay:{job_id}:{replay}')
         return {'id': replay, 'status': 'queued'}
     if row.get('standardized_output'):
-        if not extraction or row.get('original_status') != 'delivered':
+        if not extraction or (row.get('original_status') != 'delivered' and row.get('origin') != 'restricted_source'):
             raise HTTPException(409, 'A confirmed original delivery and saved analysis are required; originals are never replayed by this action')
         from signalflex.ai_standardized import machine_data
         from signalflex.ai_review_route import safe_reading
         issues = json.loads(row['issues']) if isinstance(row['issues'], str) else (row['issues'] or [])
-        item = safe_reading(ai_analysis.clean(extraction, source_text=row['input_text']), issues)
+        item = safe_reading(saved_reading(extraction, row['input_text']), issues)
         text = signal_format.render(item, issues, row['source_label'], row['posted_at'],
                                     delivery=True, source_text=row['input_text'], image=row['image'] is not None)
         return await transition(request, job_id, ('delivered', 'failed', 'rejected'), 'approved',
             output_text=text, output_kind='text', signal_data=json.dumps(machine_data(item, issues, dict(row))))
     if row['origin'] != 'restricted_source' or not extraction or extraction.get('kind') == 'other':
         raise HTTPException(409, 'Only a restricted-channel analysis with a saved reading can be resent')
-    item = ai_analysis.clean(extraction, source_text=row['input_text'])
+    item = saved_reading(extraction, row['input_text'])
     issues = json.loads(row['issues']) if isinstance(row['issues'], str) else (row['issues'] or [])
-    text = signal_format.render(item, issues, row['source_label'], row['posted_at'],
+    from signalflex.ai_review_route import safe_reading
+    text = signal_format.render(safe_reading(item, issues), issues, row['source_label'], row['posted_at'],
                                 delivery=True, source_text=row['input_text'], image=row['image'] is not None)
     # The source may have been recognised as the owner's channel after this post was read.
     own = bool(row['own_channel']) or bool(row['source_id'] and await request.app.state.pool.fetchval(
@@ -431,9 +437,10 @@ async def mark_delivered(job_id: int, request: Request):
 async def analysis_sources(request: Request):
     """Copy-restricted sources (and any already opted in) with their private AI analysis switch."""
     rows = await request.app.state.pool.fetch("""SELECT s.id,s.title,s.copying_restricted,s.ai_analysis,s.ai_own_channel,a.label AS account,
-        c.updated_at AS last_checked,
-        (SELECT count(*) FROM ai_jobs j WHERE j.source_id=s.id AND j.status='delivered') AS delivered,
-        (SELECT max(j.posted_at) FROM ai_jobs j WHERE j.source_id=s.id) AS last_post
+        c.last_polled_at AS last_checked,c.last_message_id,
+        (SELECT count(*) FROM ai_source_drops d WHERE d.source_id=s.id) AS dropped,
+        (SELECT count(*) FROM metric_ai_jobs j WHERE j.source_id=s.id AND j.status='delivered') AS delivered,
+        (SELECT max(j.posted_at) FROM metric_ai_jobs j WHERE j.source_id=s.id) AS last_post
         FROM sources s LEFT JOIN account_sources x ON x.source_id=s.id LEFT JOIN accounts a ON a.id=x.account_id
         LEFT JOIN ai_source_checkpoints c ON c.source_id=s.id
         WHERE s.archived_at IS NULL AND s.copying_restricted ORDER BY s.id""")

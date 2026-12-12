@@ -13,6 +13,9 @@ export default function Archive({ token, onNavigate }) {
     [busy, B] = useState(false),
     [purge, PG] = useState(null),
     [typed, T] = useState(""),
+    [removeReports, setRemoveReports] = useState(false),
+    [preview, setPreview] = useState(null),
+    [previewError, setPreviewError] = useState(""),
     [purgeError, PE] = useState("");
   const api = (path, method = "GET", body) =>
     request(token, path, method, body);
@@ -36,7 +39,20 @@ export default function Archive({ token, onNavigate }) {
       B(false);
     }
   }
-  const canPurge = !busy && typed.trim() !== "" && typed.trim() === purge?.name;
+  useEffect(() => {
+    if (!purge || purge.isAccount) return;
+    const controller = new AbortController();
+    request(token, "archive/sources/" + purge.id + "/purge-preview", "GET", undefined, controller.signal)
+      .then((counts) => {
+        if (!controller.signal.aborted) setPreview(counts);
+      })
+      .catch((e) => {
+        if (!controller.signal.aborted) setPreviewError(e.message);
+      });
+    return () => controller.abort();
+  }, [token, purge]);
+  const canPurge = !busy && typed.trim() !== "" && typed.trim() === purge?.name &&
+    (!removeReports || preview?.source_id === purge.id);
   async function purgeConfirmed(e) {
     e.preventDefault();
     if (!canPurge) return;
@@ -47,6 +63,9 @@ export default function Archive({ token, onNavigate }) {
     try {
       await api("archive/" + purge.kind + "/" + purge.id + "/purge", "POST", {
         confirm: true,
+        ...(removeReports && !purge.isAccount
+          ? { remove_test_reports: true, typed_name: typed.trim(), preview }
+          : {}),
       });
       const name = purge.name;
       PG(null);
@@ -107,6 +126,9 @@ export default function Archive({ token, onNavigate }) {
           onClick={() => {
             PE("");
             T("");
+            setRemoveReports(false);
+            setPreview(null);
+            setPreviewError("");
             PG(r);
           }}
         >
@@ -140,18 +162,46 @@ export default function Archive({ token, onNavigate }) {
                 out when it was archived.
               </p>
             ) : (
-              <p className="danger-note">
-                Its {purge.count} stored messages, their delivery records and
-                edit history are deleted too. Messages already posted in your
-                Telegram group are not touched.
-              </p>
+              <>
+                <p className="subtle">Source ID {purge.id} · Peer ID {purge.peer_id}</p>
+                <p className="danger-note">
+                  This deletes {purge.count} stored messages, their deliveries and edit history.
+                  Posts in Telegram stay unchanged.
+                </p>
+                <label className="checkbox-label">
+                  <input type="checkbox" checked={removeReports} disabled={busy}
+                    onChange={(e) => {
+                      setRemoveReports(e.target.checked);
+                      T("");
+                      PE("");
+                    }} />
+                  Test source: also remove its numbers from reports and the daily summary
+                </label>
+                {!removeReports ? (
+                  <p className="subtle">Report totals and daily summary records will stay.</p>
+                ) : previewError ? (
+                  <Feedback error>{previewError} Close and reopen to retry.</Feedback>
+                ) : !preview ? (
+                  <p role="status">Counting report records…</p>
+                ) : (
+                  <div aria-live="polite">
+                    <p className="danger-note">Also removing this source’s AI history and report
+                      records, including archived activity. These counts include stored rows.</p>
+                    <Properties items={[
+                      ["Messages", preview.messages], ["Deliveries", preview.deliveries],
+                      ["Edits", preview.edits], ["AI jobs", preview.ai_jobs],
+                      ["Linked AI calls", preview.ai_calls], ["Ledger rows", preview.ledger],
+                    ]} />
+                  </div>
+                )}
+              </>
             )}
             <label>
               Type <strong>{purge.name}</strong> to confirm
               <input
                 autoFocus
                 required
-                disabled={busy}
+                disabled={busy || (removeReports && !preview)}
                 value={typed}
                 onChange={(e) => T(e.target.value)}
                 autoComplete="off"

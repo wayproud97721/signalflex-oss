@@ -11,7 +11,9 @@ import asyncpg
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.exceptions import RequestValidationError
-from signalflex.overview_metrics import overview_metrics
+from signalflex.overview_metrics import overview_metrics, report_metrics
+from signalflex.daily_summary_api import router as daily_summary_router
+from datetime import date
 from signalflex.auth import authorize, owner_authorize, capabilities, visible_account_ids
 from signalflex.team import router as team_router
 from signalflex.history import router as history_router
@@ -118,6 +120,7 @@ async def secure_responses(request, call_next):
 app.include_router(onboarding_router,prefix='/api',dependencies=[Depends(authorize)])
 app.include_router(settings_router,prefix='/api',dependencies=[Depends(owner_authorize)])
 app.include_router(bot_router,prefix='/api',dependencies=[Depends(owner_authorize)])
+app.include_router(daily_summary_router,prefix='/api',dependencies=[Depends(owner_authorize)])
 app.include_router(ai_router,prefix='/api',dependencies=[Depends(owner_authorize)])
 app.include_router(ai_connections_router,prefix='/api',dependencies=[Depends(owner_authorize)])
 app.include_router(team_router,prefix='/api')
@@ -190,7 +193,10 @@ async def worker_ready(request:Request):
     return JSONResponse({'status':runtime.status,'worker_ready':ready},status_code=200 if ready else 503)
 
 @app.get('/api/overview/metrics', dependencies=[Depends(owner_authorize)])
-async def owner_metrics(request: Request):
+async def owner_metrics(request: Request, period: str | None = None, start: date | None = None, end: date | None = None):
+    if period:
+        data = await report_metrics(request.app.state.pool, period, start, end)
+        return JSONResponse(data, headers={'Cache-Control':'no-store'})
     return JSONResponse(await overview_metrics(request.app.state.pool), headers={'Cache-Control':'no-store'})
 
 
@@ -198,30 +204,30 @@ async def owner_metrics(request: Request):
 async def overview(request: Request):
     pool = request.app.state.pool
     scope=await visible_account_ids(request)
-    edit_rows=await pool.fetch('''SELECT j.status,count(*) total FROM edit_jobs j JOIN messages m ON m.id=j.message_id
+    edit_rows=await pool.fetch('''SELECT j.status,count(*) total FROM metric_edit_jobs j JOIN main_deliveries md ON md.id=j.delivery_id JOIN metric_messages m ON m.id=j.message_id
         WHERE ($1::bigint[] IS NULL OR m.captured_by_account_id=ANY($1)) GROUP BY j.status''',scope)
-    media_rows=await pool.fetch('''SELECT d.status,count(*) total FROM deliveries d JOIN messages m ON m.id=d.message_id
-        WHERE m.media_reference IS NOT NULL AND ($1::bigint[] IS NULL OR m.captured_by_account_id=ANY($1)) GROUP BY d.status''',scope)
+    media_rows=await pool.fetch('''SELECT d.status,count(*) total FROM main_deliveries d JOIN metric_messages m ON m.id=d.message_id
+        WHERE m.has_media AND ($1::bigint[] IS NULL OR m.captured_by_account_id=ANY($1)) GROUP BY d.status''',scope)
     extra={'edit_counts':{r['status']:r['total'] for r in edit_rows},'media_counts':{r['status']:r['total'] for r in media_rows},'activity':[]}
     if scope is not None:
         counts=await pool.fetchrow('''SELECT
             (SELECT count(*) FROM accounts WHERE id=ANY($1::bigint[]) AND enabled) AS enabled_accounts,
             (SELECT count(DISTINCT s.id) FROM sources s JOIN account_sources x ON x.source_id=s.id WHERE x.account_id=ANY($1::bigint[]) AND s.enabled) AS enabled_sources,
-            (SELECT count(*) FROM messages WHERE captured_by_account_id=ANY($1::bigint[])) AS messages''',scope)
-        states=await pool.fetch('''SELECT d.status,count(*) AS total FROM deliveries d JOIN messages m ON m.id=d.message_id
+            (SELECT count(*) FROM metric_messages WHERE captured_by_account_id=ANY($1::bigint[])) AS messages''',scope)
+        states=await pool.fetch('''SELECT d.status,count(*) AS total FROM main_deliveries d JOIN metric_messages m ON m.id=d.message_id
             WHERE m.captured_by_account_id=ANY($1::bigint[]) GROUP BY d.status''',scope)
         return {**dict(counts),**extra,'runtime':'scoped','unresolved_alerts':0,'health':{'accounts':{}},
             'deliveries':{r['status']:r['total'] for r in states},'latency':{'average':None,'p50':None,'p95':None}}
     row = await pool.fetchrow('''SELECT (SELECT count(*) FROM accounts WHERE enabled) AS enabled_accounts,
         (SELECT count(*) FROM sources WHERE enabled) AS enabled_sources,
-        (SELECT count(*) FROM messages) AS messages,
+        (SELECT count(*) FROM metric_messages) AS messages,
         (SELECT count(*) FROM alerts WHERE resolved_at IS NULL) AS unresolved_alerts''')
-    states = await pool.fetch('SELECT status,count(*) AS total FROM deliveries GROUP BY status')
+    states = await pool.fetch('SELECT status,count(*) AS total FROM main_deliveries GROUP BY status')
     metrics = await pool.fetchrow('''SELECT avg(extract(epoch FROM delivered_at-m.posted_at)) AS average,
         percentile_cont(0.5) WITHIN GROUP(ORDER BY extract(epoch FROM delivered_at-m.posted_at)) AS p50,
         percentile_cont(0.95) WITHIN GROUP(ORDER BY extract(epoch FROM delivered_at-m.posted_at)) AS p95
-        FROM deliveries d JOIN messages m ON m.id=d.message_id WHERE d.status='delivered' AND d.delivered_at>now()-interval '24 hours' ''')
-    today = await pool.fetchval("SELECT count(*) FROM messages WHERE captured_at >= date_trunc('day',now() AT TIME ZONE 'Asia/Dhaka') AT TIME ZONE 'Asia/Dhaka'")
+        FROM main_deliveries d JOIN metric_messages m ON m.id=d.message_id WHERE d.status='delivered' AND d.delivered_at>now()-interval '24 hours' ''')
+    today = await pool.fetchval("SELECT count(*) FROM metric_messages WHERE captured_at >= date_trunc('day',now() AT TIME ZONE 'Asia/Dhaka') AT TIME ZONE 'Asia/Dhaka'")
     extra['bot']=bot_metadata(await delivery_bot_configuration(pool))
     extra['activity']=[{'actor':r['actor'],'action':r['action'],'created_at':r['created_at'].isoformat()} for r in await pool.fetch('SELECT actor,action,created_at FROM audit_events ORDER BY id DESC LIMIT 15')]
     return JSONResponse({**dict(row),**extra, 'runtime':request.app.state.runtime.status,

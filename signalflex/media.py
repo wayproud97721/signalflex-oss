@@ -26,7 +26,7 @@ def media_issue(message):
 
 
 def other_snapshot(media):
-    """No live votes or personal details. Never re-roll a die or recreate a poll."""
+    """Stable content identity without votes, voters or private answers."""
     if isinstance(media, types.MessageMediaDice) and not getattr(media, 'game_outcome', None):
         return f'Dice result: {media.emoticon} {media.value}'
     if isinstance(media, types.MessageMediaPoll) and not getattr(media, 'attached_media', None):
@@ -111,6 +111,38 @@ def native_image(message, reference, *, album=False):
         if expected['id'] != str((photo or document).id):
             raise MediaUnavailable('Source image changed after capture; review required')
     return message.media
+
+def refreshed_media(row, members, fetched, album):
+    '''Capture an identity change only for the same permitted source envelope.'''
+    refreshed, changed = [], False
+    for member, original in zip(members, fetched, strict=True):
+        wanted = member['message_id'] if album else row['telegram_message_id']
+        if (not original or getattr(original, 'id', None) != wanted or not getattr(original, 'peer_id', None)
+                or getattr(original, 'noforwards', False) or getattr(getattr(original, 'media', None), 'ttl_seconds', None)):
+            return None
+        previous = member['reference'] if album else row['media_reference']
+        current = media_reference(original)
+        if not previous or not current or not previous.startswith('{'):
+            return None
+        before, after = json.loads(previous), json.loads(current)
+        if (before.get('restricted') or before.get('grouped_id') != after['grouped_id']
+                or bool(after['grouped_id']) != album or not after['id']):
+            return None
+        if any(before.get(k) != after.get(k) for k in ('kind', 'id')):
+            changed = True
+        edited = getattr(original, 'edit_date', None)
+        if album and member.get('source_edited_at') and (not edited or edited.isoformat() < member['source_edited_at']):
+            return None
+        refreshed.append(dict(member, text=original.message or '',
+                              entities_json=[e.to_dict() for e in (original.entities or [])], reference=current,
+                              source_edited_at=edited.isoformat() if edited else None))
+    if not changed:
+        return None
+    reference = json.dumps({'kind':'album', 'members': refreshed}, default=str) if album else refreshed[0]['reference']
+    edits = [getattr(item, 'edit_date', None) for item in fetched]
+    return (refreshed[0]['text'], json.dumps(refreshed[0]['entities_json'], default=str),
+            reference, max(filter(None, edits), default=None))
+
 
 def filtered_kind(message, reference, album):
     """Validate the captured identity before choosing an opt-in filter and Bot method."""

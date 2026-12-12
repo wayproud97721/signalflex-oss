@@ -2,7 +2,7 @@
 import asyncio
 import hashlib
 from fastapi import HTTPException
-from signalflex import ai_analysis, ai_engine
+from signalflex import ai_analysis, ai_engine, restricted_posts
 from signalflex.collector import require_group_message
 
 
@@ -60,6 +60,7 @@ async def retest(request, source_id, message_id, replay_key, confirmed):
         image, mime = await asyncio.wait_for(ai_analysis.image_of(client, message), 20)
         if image is None:
             raise ValueError('Original image unavailable')
+        trusted = await restricted_posts.trusted_sender(client, peer, message)
         text = message.message or None
         if text and len(text) > 8000:
             raise ValueError('Caption too long')
@@ -78,7 +79,7 @@ async def retest(request, source_id, message_id, replay_key, confirmed):
                 request.state.principal.get('id') or None, f'TEST — {source["title"]}'[:200], text,
                 image, mime, hashlib.sha256(image).hexdigest(), digest, message.date, source_id,
                 [message_id], bool(config.get('standardized_free_only', True)), config.get('standardized_connection_id'))
-            await conn.execute('UPDATE ai_jobs SET root_job_id=id WHERE id=$1', job)
+            await conn.execute("UPDATE ai_jobs SET root_job_id=id,origin='restricted_source',sender_trusted=$2 WHERE id=$1", job, trusted)
             await conn.execute("INSERT INTO audit_events(actor,action) VALUES('owner',$1)",
                                f'ai_source_test:{source_id}:{message_id}:{job}')
     wake = getattr(request.app.state, 'ai_wake', None)

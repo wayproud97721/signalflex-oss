@@ -69,10 +69,13 @@ class PostgresCaptureStore:
             'posted_at':m.date.isoformat(),'reference':media_reference(m),
             **({'source_edited_at':m.edit_date.isoformat()} if getattr(m,'edit_date',None) else {})}
             for m in messages]
-        return await self._capture(account,peer,messages[0],advance=True,group=group,
+        from signalflex.transport import source_reply_id
+        reply = next((r for r in map(source_reply_id, messages) if r), None)
+        return await self._capture(account,peer,messages[0],advance=True,group=group,reply=reply,
             reference=json.dumps({'kind':'album','members':members},default=str),checkpoint=max(m.id for m in messages))
 
-    async def _capture(self, account, peer, message, *, advance=False,group=None,reference=None,checkpoint=None):
+    async def _capture(self, account, peer, message, *, advance=False,group=None,reference=None,checkpoint=None,reply=None):
+        from signalflex.transport import source_reply_id
         require_group_message(peer,message)
         entities = json.dumps([e.to_dict() for e in (message.entities or [])], default=str)
         async with self.pool.acquire() as conn:
@@ -85,8 +88,13 @@ class PostgresCaptureStore:
                     AND a.enabled AND s.enabled""", account, peer)
                 if row is None:
                     raise ValueError("Source/account mapping missing or disabled")
+                # Serialize the archive check and insert against the retention sweep.
+                await conn.execute('SELECT pg_advisory_xact_lock_shared(78241047)')
                 source = row["source_id"]
-                if ((row['start_after_message_id'] is not None and message.id<=row['start_after_message_id']) or
+                if (await conn.fetchval("""SELECT EXISTS(SELECT 1 FROM stats_messages WHERE archived
+                        AND source_id=$1 AND (telegram_message_id=$2 OR telegram_grouped_id=$3))""",
+                        source, message.id, group) or
+                    (row['start_after_message_id'] is not None and message.id<=row['start_after_message_id']) or
                     (row['start_after_at'] is not None and message.date<row['start_after_at'])):
                     if advance:
                         await conn.execute("""INSERT INTO checkpoints(account_id,source_id,last_message_id) VALUES($1,$2,$3)
@@ -99,11 +107,11 @@ class PostgresCaptureStore:
                 # Handle either conflicting index under concurrent collectors.
                 mid = await conn.fetchval(
                     """INSERT INTO messages(source_id,telegram_message_id,posted_at,
-                    captured_at,text,entities_json,media_reference,telegram_grouped_id,captured_by_account_id)
-                    VALUES($1,$2,$3,now(),$4,$5,$6,$7,$8)
+                    captured_at,text,entities_json,media_reference,telegram_grouped_id,captured_by_account_id,source_reply_id)
+                    VALUES($1,$2,$3,now(),$4,$5,$6,$7,$8,$9)
                     ON CONFLICT DO NOTHING RETURNING id""",
                     source,message.id,message.date,message.message or "",entities,
-                    reference if reference is not None else media_reference(message),group,row["account_id"])
+                    reference if reference is not None else media_reference(message),group,row["account_id"],reply or source_reply_id(message))
                 inserted = int(mid is not None)
                 if mid is None:
                     # DO NOTHING takes no existing-message update lock. Resolve

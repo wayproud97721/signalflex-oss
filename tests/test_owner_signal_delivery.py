@@ -74,7 +74,9 @@ def test_exact_standardized_delivery(monkeypatch, name):
 
 def test_restricted_ai_preserves_review_switch_and_suppresses_chatter(monkeypatch):
     async def run():
-        pool = SimpleNamespace(execute=AsyncMock())
+        from unittest.mock import MagicMock
+        pool = MagicMock(execute=AsyncMock())
+        pool.acquire.return_value.__aenter__.return_value = pool
         monkeypatch.setattr(ai_engine, 'raise_alert', AsyncMock())
         for name, hold, status in [('text_only', False, 'approved'), ('unclear', False, 'approved'),
                                     ('unclear', True, 'needs_review'), ('chatter', False, 'rejected')]:
@@ -84,6 +86,9 @@ def test_restricted_ai_preserves_review_switch_and_suppresses_chatter(monkeypatc
                        origin='restricted_source', image=None, image_mime=None, own_channel=False)
             config = dict(ai_engine.DEFAULTS, analysis_max_age_minutes=0, analysis_hold_uncertain=hold)
             assert await ai_engine.process(pool, job, config, object()) == status
+            if name == 'chatter':
+                assert 'input_text=NULL' in pool.execute.await_args.args[0]
+                continue
             output = pool.execute.await_args.args[6]
             if name == 'text_only':
                 assert output == expected
@@ -134,7 +139,7 @@ def test_no_truncated_targets_and_no_placeholder_fields():
     rendered = signal_format.render(item, [], 'Training Room', POSTED, delivery=True)
     assert len(rendered) > 4000 and 'TP300: 1.00299' in rendered
     assert 'Timeframe' not in rendered and 'Stop Loss' not in rendered and 'RR ' not in rendered
-    assert rendered.endswith('03:04:05 AM (BDT)')
+    assert rendered.endswith('📡 Training Room · 4 Jan, 3:04 AM')
 
 
 def test_5_second_switch_only_when_another_eligible_provider_exists(monkeypatch):

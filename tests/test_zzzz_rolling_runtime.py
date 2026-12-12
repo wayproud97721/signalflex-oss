@@ -9,7 +9,7 @@ import signalflex.runtime as runtime_module
 
 pytestmark=pytest.mark.skipif(not os.getenv('TEST_DATABASE_URL'),reason='Dedicated PostgreSQL required')
 
-async def idle(*args):
+async def idle(*args, **kwargs):
     await asyncio.Event().wait()
 
 def test_rolling_start_standby_does_not_run_workers_and_takes_over_after_release(monkeypatch):
@@ -84,7 +84,7 @@ def test_takeover_recovers_standby_posts_once_after_incumbent_drains(monkeypatch
     async def scenario():
         pool = await asyncpg.create_pool(os.environ['TEST_DATABASE_URL'], min_size=1, max_size=6)
         for name in ('run_worker', 'run_edit_worker', 'run_notifications', 'run_heartbeat',
-                     'run_retention', 'run_chatter_cleanup'):
+                     'run_retention', 'run_chatter_cleanup', 'run_daily_summary'):
             monkeypatch.setattr(runtime_module, name, idle)
         monkeypatch.setattr('signalflex.bot_delivery.keep_warm', idle)
         monkeypatch.setattr('signalflex.ai_analysis.run_source_watcher', idle)

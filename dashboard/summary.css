@@ -486,3 +486,34 @@
   .kpi-info{grid-template-columns:repeat(3,minmax(0,1fr))}
   .kpi-info section:last-child{grid-column:auto}
 }
+
+.report-period, .report-strip summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  font-size: .84rem;
+}
+.report-period label { display:flex; align-items:center; gap:6px; }
+.report-period :is(input, select) { width:auto; min-width:0; min-height:36px; }
+.report-strip { min-width:0; padding:10px 14px; border:1px solid var(--border); background:var(--surface); border-radius:10px; }
+.report-strip .price-info {
+  display:inline-grid; place-items:center; width:28px; min-height:28px; padding:0;
+  background:none; color:var(--primary); border:0; box-shadow:none;
+}
+.report-strip .price-tip {
+  background:var(--surface); color:var(--text); padding:12px; border:1px solid var(--border);
+  border-radius:8px; max-width:min(24rem,85vw); white-space:normal;
+}
+.report-strip summary { cursor:pointer; color:var(--muted); }
+.report-strip summary b { margin-left:4px; color:var(--text); }
+.report-strip summary > span:last-child { margin-left:auto; color:var(--primary); }
+.report-strip summary > span:last-child::after { content:" +"; }
+.report-strip[open] summary > span:last-child::after { content:" −"; }
+.report-strip .table-wrap { overflow:auto; max-height:20rem; margin:8px 0; }
+.report-strip td { white-space:nowrap; }
+@media(max-width:550px) {
+  .report-strip summary { display:grid; grid-template-columns: 1fr 1fr; }
+  .report-strip summary > span:last-child { margin:0; }
+  .report-period label { flex:1 0 100%; justify-content:space-between; }
+}

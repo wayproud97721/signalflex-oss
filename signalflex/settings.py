@@ -65,7 +65,7 @@ class PolicySettings(BaseModel):
     recovery_interval_seconds: int = Field(default=5,ge=2,le=300)
     backlog_threshold_seconds: int = Field(default=60,ge=30,le=3600)
     delay_threshold_seconds: int = Field(default=30,ge=5,le=3600)
-    chatter_cleanup_minutes: int = Field(default=60,ge=0,le=1440)  # 0 = keep chatter
+    chatter_cleanup_minutes: int = Field(default=360,ge=0,le=1440)  # 0 = keep chatter
 
 class OperationalSettings(BaseModel):
     telegram: TelegramSettings | None = None
@@ -87,6 +87,9 @@ def defaults():
 async def operational_settings(pool):
     value=await pool.fetchval("SELECT value FROM app_settings WHERE key='operational_config'")
     config=json.loads(decrypt(value)) if value else defaults()
+    policy = config['policy']
+    if not policy.get('cleanup_age_explicit') and policy.get('chatter_cleanup_minutes', 60) == 60:
+        policy['chatter_cleanup_minutes'] = 360
     if await pool.fetchval("SELECT value FROM app_settings WHERE key='external_effects_suspended'") == 'true':
         # An isolated restore must not contact production alert/monitor endpoints,
         # including providers supplied through environment defaults.
@@ -101,7 +104,7 @@ def public_settings(config):
         result[name][flag]=bool(result[name].pop(key,''))
     result['email']['recipient']=os.getenv('OWNER_EMAIL','')
     result['timezone']='Asia/Dhaka'
-    result['retention']='Messages 90 days; scan logs and resolved alerts 30 days'
+    result['retention']='Finished inputs and messages follow Storage & cleanup. Reporting totals are permanent.'
     return result
 
 @router.get('/operational-settings')
@@ -126,6 +129,8 @@ async def update_settings(body:OperationalSettings,request:Request):
                         updates[key]=value.get_secret_value()
                 updates={key:value for key,value in updates.items() if key not in ('bot_token','password','url') or isinstance(value,str)}
                 config[name].update(updates)
+                if name == 'policy':
+                    config[name]['cleanup_age_explicit'] = True
             required={'telegram':('bot_token','chat_id'),'email':('host','username','password','from_address'),'heartbeat':('url',)}
             for name,keys in required.items():
                 if config[name]['enabled'] and not all(config[name].get(key) for key in keys):

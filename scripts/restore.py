@@ -64,6 +64,9 @@ async def restore_backup(admin_dsn, archive_path, new_database):
                     'public.'+table,column,maximum if maximum is not None else 1,maximum is not None)
             # Restores are validation targets; they must never start forwarding automatically.
             await conn.execute("INSERT INTO app_settings(key,value) VALUES('enabled','false') ON CONFLICT(key) DO UPDATE SET value='false'")
+            # Restoring an archive is never authorization to resume removal.
+            await conn.execute("""UPDATE app_settings SET value='null'
+                WHERE key IN ('cleanup_authorization_v1','group_cleanup_binding')""")
             await conn.execute("INSERT INTO app_settings(key,value) VALUES('external_effects_suspended','true') ON CONFLICT(key) DO UPDATE SET value='true'")
             await conn.execute("INSERT INTO audit_events(actor,action) VALUES('restore-tool','Restored encrypted snapshot into isolated database; forwarding disabled')")
     finally:

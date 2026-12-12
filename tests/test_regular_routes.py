@@ -184,6 +184,16 @@ def test_real_source_mapping_always_keeps_primary_and_selects_secondary(monkeypa
             assert (await routing.assert_route(conn,everything,base-11,None,ids[2]))['full_content'] is True
             await conn.execute('UPDATE sources SET copying_restricted=true,enabled=false WHERE id=$1',ids[2])
             assert await routing.routes_for_source(conn,ids[2],base-99,12)==[primary]
+            with pytest.raises(PermanentFailure):
+                await routing.assert_route(conn,everything,base-11,None,ids[2])
+            # The AI switch defaults on even for direct sources. Restriction,
+            # not that default flag, determines whether the watcher sees them.
+            from signalflex.ai_analysis import enabled_sources
+            account = await conn.fetchval("INSERT INTO accounts(label,session_secret_ref) VALUES($1,'ref') RETURNING id", suffix)
+            for source in ids:
+                await conn.execute("INSERT INTO account_sources(account_id,source_id) VALUES($1,$2)", account, source)
+            await conn.execute('UPDATE sources SET ai_analysis=true WHERE id=ANY($1)',ids)
+            assert {s['id'] for s in await enabled_sources(conn)} & set(ids) == {ids[2]}
         finally:
             await tx.rollback();await conn.close()
     asyncio.run(run())

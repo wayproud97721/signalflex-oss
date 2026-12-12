@@ -20,7 +20,15 @@ test('Overview renders summaries without account setup actions or individual acc
 test('Overview avoids invented trends, preserves zeroes and only shows non-empty exception states', async () => {
   const server = await createServer({optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false},appType:'custom'});
   try {
-    const {default:Overview, change} = await server.ssrLoadModule('/Overview.jsx');
+    const {default:Overview, change, Cost, visibleSources} = await server.ssrLoadModule('/Overview.jsx');
+    const price = unpriced => renderToStaticMarkup(React.createElement(Cost, {row: {cost:0,unpriced}}));
+    assert.equal(price(0), '<b>$0.00</b>');
+    assert.match(price(1), /1 call without a reported price/);
+    assert.match(price(3), /3 calls without a reported price/);
+    assert.doesNotMatch(price(1), /unknown/);
+    const blank = {source_id:null, messages:0, tokens:0, cost:0};
+    const used = {...blank, tokens:120};
+    assert.deepEqual(visibleSources([blank, used]), [used]);
     assert.equal(change(null, 1), null);
     assert.equal(change(5, 0), null);
     assert.equal(change(0, 10), '-100%');

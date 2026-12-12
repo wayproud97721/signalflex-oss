@@ -13,7 +13,8 @@ async def original_next(pool, sender_factory=None):
     if not target:
         return False
     job = await pool.fetchrow("""UPDATE ai_jobs SET original_status='sending',updated_at=now()
-        WHERE id=(SELECT id FROM ai_jobs WHERE standardized_output AND original_status='pending' AND status IN ('queued','processing','approved')
+        WHERE id=(SELECT id FROM ai_jobs WHERE standardized_output AND origin='owner_upload' AND source_id IS NULL
+            AND cardinality(source_message_ids)=0 AND telegram_message_id IS NULL AND original_status='pending' AND status IN ('queued','processing','approved')
         AND next_attempt_at<=now() ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *""")
     if not job:
         return False
@@ -32,8 +33,6 @@ async def original_next(pool, sender_factory=None):
             else:
                 raise ValueError('Original revision receipt is unavailable in this destination/topic')
         text = job['input_text'] or ''
-        if job['source_label'].startswith('TEST — ') and job['source_id'] and not job['telegram_message_id']:
-            text = 'TEST — পুরোনো পোস্টের নতুন AI পরীক্ষা; এটি নতুন signal নয়।\n\n' + text
         if job['revision'] > 1:
             text = 'Edited\n' + text
         for start in range(0, len(text), 2000):
@@ -44,7 +43,7 @@ async def original_next(pool, sender_factory=None):
             await _save_receipts(pool, job['id'], ids, peer, thread)
         if job['image'] is not None:
             suffix = {'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp'}[job['image_mime']]
-            with tempfile.TemporaryDirectory() as folder:
+            with tempfile.TemporaryDirectory(prefix='signalflex-') as folder:
                 path = Path(folder) / ('original' + suffix)
                 path.write_bytes(bytes(job['image']))
                 options = {'reply_to': parent or ids[0], 'allow_missing_reply': False} if parent or ids else {}
@@ -140,6 +139,7 @@ def machine_data(item, issues, job):
     return {'version': 1, 'source_channel_id': job.get('source_id'),
         'source_message_id': job.get('telegram_message_id') or next(iter(job.get('source_message_ids') or []), None), 'symbol': item.get('symbol'),
         'direction': item.get('direction'), 'order_type': item.get('order_type'),
+        **{key: item[key] for key in ('entry_prices', 'entry_numbers', 'take_profit_numbers') if item.get(key)},
         'entry_minimum': item.get('entry_zone_low') or item.get('entry_price'),
         'entry_maximum': item.get('entry_zone_high') or item.get('entry_price'),
         'stop_loss': item.get('stop_loss'), 'take_profits': item.get('take_profits') or [],

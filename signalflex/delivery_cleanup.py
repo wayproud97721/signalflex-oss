@@ -1,7 +1,7 @@
 """Owner-only manual cleanup of the Delivery queue.
 
 Removes finished queue items (sent, failed, incomplete or skipped) together
-with their source message, edit jobs and revisions, the same way the 90-day
+with their source message, edit jobs and revisions, the same way the scheduled
 retention does. Work in flight or needing review is never touched: pending,
 sending and uncertain items stay, and so does any message that still has one.
 The messages table is the duplicate guard, so by default items from the last

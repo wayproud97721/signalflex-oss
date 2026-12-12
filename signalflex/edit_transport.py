@@ -3,7 +3,7 @@ import asyncio
 import json
 from contextlib import AsyncExitStack
 from datetime import datetime
-from signalflex.transport import content, chunks, caption_index, filtered_parts, selected_file
+from signalflex.transport import content, chunks, caption_index, filtered_parts, selected_file, MAPPED_POST, ALL_MEDIA
 from signalflex.media_policy import policy_sql
 from signalflex.bot_delivery import verified_bot,configured_thread
 from signalflex.media import native_image,photo_file,MediaUnavailable,IncompleteFailure
@@ -15,7 +15,7 @@ class EditTransport:
         self.pool,self.clients=pool,clients
 
     async def send(self,job):
-        row=await self.pool.fetchrow(f'''SELECT r.*,{policy_sql("d.routing_id")},m.revision AS latest_revision,m.telegram_message_id,m.source_id,
+        row=await self.pool.fetchrow(f'''SELECT r.*,s.copying_restricted,{MAPPED_POST} AS mapped,{policy_sql("d.routing_id")},m.revision AS latest_revision,m.telegram_message_id,m.source_id,
             s.telegram_peer_id,s.title,m.posted_at,d.destination_peer_id,d.destination_thread_id,d.routing_id,d.destination_message_ids,
             d.sender_type,d.sender_id,d.synced_revision,d.destination_message_id,d.original_destination_message_ids,d.original_sender_type,
             previous.media_reference AS previous_media_reference
@@ -25,6 +25,8 @@ class EditTransport:
             WHERE j.id=$1''',job['id'])
         if row is None:
             raise PermanentFailure('Edit revision mapping unavailable')
+        if row.get('copying_restricted'):
+            return {'skipped':True, 'revision':row['revision']}
         if row['revision']!=row['latest_revision'] or row['synced_revision']>=row['revision']:
             return {'skipped':True,'revision':row['revision']}
         destination=row['destination_peer_id']
@@ -77,6 +79,9 @@ class EditTransport:
         if album and not 1<=len(members)<=10: raise IncompleteFailure('Invalid album snapshot')
         media_parts=[];text_parts=[]
         text_only=row.get('text_only',row.get('routing_id') is not None)
+        exact = row.get('routing_id') is not None or row.get('mapped', False)
+        if exact and not text_only and row.get('media_allowed') is None:
+            row = dict(row, media_allowed=ALL_MEDIA)
         if row.get('media_allowed') is not None:
             ids = [m['message_id'] for m in members] if album else [row['telegram_message_id']]
             fetched = await collector.get_messages(source, ids=ids)
@@ -84,7 +89,7 @@ class EditTransport:
                 fetched = [fetched]
             if len(fetched) != len(ids):
                 raise IncompleteFailure('Original revision media unavailable')
-            files, tails = filtered_parts(row, members, fetched, album, attribution=not text_only,
+            files, tails = filtered_parts(row, members, fetched, album, attribution=not exact and not text_only,
                                            correction=bool(correction))
             for original, upload, text, entities in files:
                 path = await cleanup.enter_async_context(selected_file(collector, original, upload))
@@ -99,12 +104,12 @@ class EditTransport:
             if getattr(original,'noforwards',False): raise IncompleteFailure('Source restricts copying')
             if album:
                 member.update(title=row['title'],posted_at=datetime.fromisoformat(member['posted_at']))
-            text,entities=content(member,attribution=not text_only and index==captioned)
+            text,entities=content(member,attribution=not exact and not text_only and index==captioned)
             if text_only:
                 if text.strip():
                     text_parts.extend({'kind':'text','text':t,'entities':e} for t,e in chunks(text,entities))
                 continue
-            if correction and index==captioned:
+            if correction and not exact and index==captioned:
                 prefix='Edited\n\n'
                 shift=len(prefix.encode('utf-16-le'))//2
                 for entity in entities: entity.offset+=shift
